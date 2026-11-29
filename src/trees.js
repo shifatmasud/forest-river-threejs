@@ -8,16 +8,6 @@ import {
   createRng,
 } from './assets.js';
 
-// =========================================================================
-// REAL-DATA BOTANICAL 3D TREE REMODELING
-//   - Smooth Catmull-Rom 3D spline trunks & multi-order arching boughs
-//   - Leonardo da Vinci cross-section area conservation (r_p^2 ~= sum r_c^2)
-//   - Embedded flared branch collars (zero pinched/disconnected V-seams!)
-//   - 3D organic bark fissure & root buttress radial vertex displacement
-//   - Real Poly Haven bark_willow diffuse/normal PBR + serrated real-textured
-//     dense broadleaf canopy crowns
-// =========================================================================
-
 function createBotanicalCanopyTexture() {
   const size = 512;
   const c = document.createElement('canvas');
@@ -28,7 +18,6 @@ function createBotanicalCanopyTexture() {
 
   const rng = createRng(91831);
 
-  // Fine dark woody twigs radiating organically
   ctx.strokeStyle = '#281d12';
   ctx.lineCap = 'round';
   for (let t = 0; t < 16; t++) {
@@ -45,7 +34,6 @@ function createBotanicalCanopyTexture() {
     ctx.stroke();
   }
 
-  // Dense overlapping serrated deciduous leaves in natural sprigs
   const sprigCenters = 32;
   for (let s = 0; s < sprigCenters; s++) {
     const sr = Math.pow(rng(), 0.65) * 165;
@@ -79,7 +67,6 @@ function createBotanicalCanopyTexture() {
       grad.addColorStop(0.55, `rgb(${R}, ${G}, ${B})`);
       grad.addColorStop(1, `rgb(${Math.min(220, R + 32)}, ${Math.min(224, G + 26)}, ${Math.min(108, B + 10)})`);
 
-      // Serrated toothed deciduous leaf silhouette
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.moveTo(-leafLen * 0.48, 0);
@@ -127,7 +114,7 @@ function createBotanicalCanopyTexture() {
 function build3DLeafClusterGeo() {
   const positions = [], normals = [], uvs = [], indices = [];
   const rng = createRng(33109);
-  const cardCount = 10;
+  const cardCount = 6;
   const golden = 2.39996323;
 
   for (let i = 0; i < cardCount; i++) {
@@ -139,7 +126,7 @@ function build3DLeafClusterGeo() {
     const cy = Math.cos(phi) * rad * 0.72;
     const cz = Math.sin(phi) * Math.sin(theta) * rad * 1.38;
 
-    const cardScale = 1.22 + rng() * 0.46;
+    const cardScale = 1.38 + rng() * 0.50;
     const euler = new THREE.Euler((rng() - 0.5) * 1.4, rng() * Math.PI * 2, (rng() - 0.5) * 1.4);
     const q = new THREE.Quaternion().setFromEuler(euler);
 
@@ -178,8 +165,6 @@ function build3DLeafClusterGeo() {
   return geo;
 }
 
-// Smooth Catmull-Rom 3D organic bark tube with parallel-transport framing (zero twist kinks!),
-// root buttress fluting at base, embedded collar flare at branch junctions, and radial bark fissures
 function pushOrganicSplineLimb(positions, normals, uvs, indices, ctrlPts, rStart, rEnd, rings, radialSegs, opts = {}) {
   const { isTrunk = false, collarFlare = 1.0, seed = 0.0, vRepeat = 1.0 } = opts;
   const curve = new THREE.CatmullRomCurve3(ctrlPts, false, 'centripetal', 0.5);
@@ -192,7 +177,6 @@ function pushOrganicSplineLimb(positions, normals, uvs, indices, ctrlPts, rStart
     tangents.push(curve.getTangent(t).normalize());
   }
 
-  // Parallel-transport frame (Bishop frame) eliminates sudden twists on curving boughs
   const up = new THREE.Vector3(0, 1, 0);
   const alt = new THREE.Vector3(1, 0, 0);
   const ref = Math.abs(tangents[0].dot(up)) > 0.92 ? alt : up;
@@ -218,14 +202,11 @@ function pushOrganicSplineLimb(positions, normals, uvs, indices, ctrlPts, rStart
       }
     }
 
-    // Allometric exponential taper (realistic biological tapering, thicker near base/collar)
     let rad = rStart * Math.pow(Math.max(0.08, rEnd / Math.max(rStart, 0.01)), Math.pow(t, 0.88));
-    // Smooth embedded branch collar flare right at t = 0..0.18
     if (collarFlare > 1.0 && t < 0.22) {
       const cf = Math.pow(1.0 - t / 0.22, 2.0);
       rad *= (1.0 + (collarFlare - 1.0) * cf);
     }
-    // Natural organic root buttress flare only in the bottom 16% of main trunks
     const rootEnv = isTrunk ? Math.pow(Math.max(0.0, 1.0 - t / 0.16), 2.0) : 0.0;
 
     for (let s = 0; s <= radialSegs; s++) {
@@ -233,7 +214,6 @@ function pushOrganicSplineLimb(positions, normals, uvs, indices, ctrlPts, rStart
       const ang = u * Math.PI * 2.0;
       const ca = Math.cos(ang), sa = Math.sin(ang);
 
-      // 3D bark fissure ridges & gnarly root buttresses displaced directly on the mesh!
       const buttress = rootEnv * (0.28 + 0.26 * Math.sin(ang * 5.0 + seed) + 0.16 * Math.cos(ang * 3.0 - seed * 1.4));
       const barkGroove = (0.045 * Math.sin(ang * 6.0 + accumLen * 0.55 + seed) + 0.025 * Math.cos(ang * 11.0 - accumLen * 1.1)) * (1.0 - t * 0.45);
       const localRad = rad * (1.0 + buttress + barkGroove);
@@ -273,14 +253,11 @@ export function createForestCanopy(sunDir) {
   const tPos = [], tNor = [], tUv = [], tIdx = [];
   const canopySlots = [];
 
-  // Real-life allometric branching tree builder (Leonardo da Vinci area conservation + continuous splines)
   function addRealForestTree(x, z, height, baseRad, leanX, leanZ, isHero, isFar) {
     const groundY = getTerrainHeight(x, z) - 0.50;
     const seed = x * 1.37 + z * 0.91;
     const towardRiver = x < getRiverCenterX(z) ? 1.0 : -1.0;
 
-    // Order 0: Continuous curved main trunk extending all the way into the upper crown (78% height)
-    // so there is NEVER an abrupt chopped-off Y-seam!
     const trunkTopH = height * (0.76 + rng() * 0.10);
     const trunkCtrl = [
       new THREE.Vector3(x, groundY, z),
@@ -300,7 +277,6 @@ export function createForestCanopy(sunDir) {
       { isTrunk: true, seed, vRepeat: isFar ? 0.75 : 1.15 }
     );
 
-    // Order 1: Sweeping curved primary scaffold boughs emerging smoothly from embedded collars along 42%..86% trunk
     const boughCount = isFar ? 2 : isHero ? 5 : 3;
     for (let b = 0; b < boughCount; b++) {
       const bt = isFar ? (0.58 + b * 0.24) : (0.44 + (b / Math.max(1, boughCount - 1)) * 0.42 + (rng() - 0.5) * 0.05);
@@ -309,7 +285,6 @@ export function createForestCanopy(sunDir) {
       const tAttach = trunkCurve.getTangent(tClamped);
       const parentRadAtAttach = baseRad * Math.pow(0.24, Math.pow(tClamped, 0.88));
 
-      // Leonardo da Vinci area-conserving bough radius (~0.52-0.64x parent radius at attachment)
       const bRadStart = parentRadAtAttach * (0.52 + rng() * 0.12);
       const reachRiver = (!isFar && b === 0);
       const bYaw = reachRiver
@@ -318,7 +293,6 @@ export function createForestCanopy(sunDir) {
 
       const dirX = Math.sin(bYaw), dirZ = Math.cos(bYaw);
       const bLen = (isFar ? 2.4 : isHero ? (3.2 + rng() * 2.2) : (2.5 + rng() * 1.6)) * (reachRiver ? 1.05 : 0.95);
-      // Natural upward sweep then graceful outward arch (never a straight horizontal stick!)
       const pStart = pAttach.clone().addScaledVector(tAttach, -parentRadAtAttach * 0.35);
       const pMid1 = pAttach.clone().add(new THREE.Vector3(dirX * bLen * 0.34, bLen * (0.34 + rng() * 0.14), dirZ * bLen * 0.34));
       const pMid2 = pAttach.clone().add(new THREE.Vector3(dirX * bLen * 0.72 + (rng() - 0.5) * 0.5, bLen * (0.58 + rng() * 0.18), dirZ * bLen * 0.72 + (rng() - 0.5) * 0.5));
@@ -334,7 +308,6 @@ export function createForestCanopy(sunDir) {
         { collarFlare: 1.26, seed: seed + b * 2.3, vRepeat: 0.9 }
       );
 
-      // Order 2: Curved secondary sub-limb forking naturally off primary bough (hero trees)
       if (isHero) {
         const subPt = boughCurve.getPoint(0.55);
         const sYaw = bYaw + (b % 2 === 0 ? 0.68 : -0.68) + (rng() - 0.5) * 0.35;
@@ -360,7 +333,6 @@ export function createForestCanopy(sunDir) {
         }
       }
 
-      // Billowy shaped leaf crowns enveloping the primary bough tips & mid-crown
       const inSkyNotchTip = (pTip.y > 7.4 && pTip.z > -12.0 && Math.abs(pTip.x - getRiverCenterX(pTip.z)) < 4.5);
       if (!inSkyNotchTip) {
         canopySlots.push({
@@ -381,7 +353,6 @@ export function createForestCanopy(sunDir) {
       }
     }
 
-    // Crown apex clusters seamlessly capping the top of the curved trunk leader
     const apexPt = trunkCurve.getPoint(1.0);
     const inSkyApex = (apexPt.y > 7.5 && apexPt.z > -12.0 && Math.abs(apexPt.x - getRiverCenterX(apexPt.z)) < 4.2);
     if (!inSkyApex) {
@@ -394,7 +365,6 @@ export function createForestCanopy(sunDir) {
     }
   }
 
-  // Hero left bank trees (stately curved gnarled trunks framing left side & V-notch)
   const heroLeftSpecs = [
     { z: 14.4, off: 1.9, h: 18.2, r: 0.48, lx:  0.65, lz: -0.4 },
     { z: 10.2, off: 2.1, h: 19.6, r: 0.54, lx:  0.90, lz:  0.3 },
@@ -414,7 +384,6 @@ export function createForestCanopy(sunDir) {
     addRealForestTree(cx - hw - s.off, s.z, s.h, s.r, s.lx, s.lz, true, false);
   }
 
-  // Hero right bank trees (pulled back at foreground to open the lush mossy rocky bend!)
   const heroRightSpecs = [
     { z: 14.0, off: 4.8, h: 19.2, r: 0.50, lx: -0.90, lz: -0.3 },
     { z:  9.6, off: 4.2, h: 19.8, r: 0.46, lx: -1.10, lz:  0.3 },
@@ -434,7 +403,6 @@ export function createForestCanopy(sunDir) {
     addRealForestTree(cx + hw + s.off, s.z, s.h, s.r, s.lx, s.lz, true, false);
   }
 
-  // Dense receding misty forest corridor closing the distant river bend
   for (let i = 0; i < 88; i++) {
     const z = -10.0 - rng() * 38.0;
     const cx = getRiverCenterX(z);
@@ -448,7 +416,6 @@ export function createForestCanopy(sunDir) {
     addRealForestTree(x, z, h, r, (rng() - 0.5) * 0.8, (rng() - 0.5) * 0.5, false, true);
   }
 
-  // Foreground-left overhanging dark leafy bough framing the left bank
   const fgLeftZ = 14.8;
   const fgLeftX = getRiverCenterX(fgLeftZ) - getRiverHalfWidth(fgLeftZ) - 1.1;
   canopySlots.push(
@@ -457,7 +424,6 @@ export function createForestCanopy(sunDir) {
     { x: fgLeftX - 0.7, y: 4.2, z: fgLeftZ + 0.5, scale: 1.55, sunLit: 0.38, priority: 4 }
   );
 
-  // Grounded mid-story woodland bushes along both flanks (zero floating clumps!)
   for (let i = 0; i < 120; i++) {
     const z = -28.0 + rng() * 44.0;
     const cx = getRiverCenterX(z);
@@ -506,7 +472,6 @@ export function createForestCanopy(sunDir) {
       .replace('#include <common>', '#include <common>\nuniform vec3 uHazeColor;\nuniform vec3 uSunDir;\nvarying vec3 vBarkWorldPos;\nvarying vec3 vBarkWorldNorm;')
       .replace('#include <color_fragment>', /* glsl */ `
         #include <color_fragment>
-        // Velvety emerald moss hugging damp lower buttresses and upward-facing bough tops
         float lowMoss = (1.0 - smoothstep(0.3, 3.0, vBarkWorldPos.y)) * smoothstep(-0.2, 0.55, vBarkWorldNorm.y + 0.35);
         float limbMoss = smoothstep(0.55, 0.88, vBarkWorldNorm.y) * 0.45;
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.11, 0.21, 0.06), clamp(lowMoss * 0.50 + limbMoss, 0.0, 0.65));
@@ -535,7 +500,6 @@ export function createForestCanopy(sunDir) {
   trunkMesh.updateMatrix();
   group.add(trunkMesh);
 
-  // Dense serrated real-textured 3D canopy clusters
   const leafTex = createBotanicalCanopyTexture();
   const clusterGeo = build3DLeafClusterGeo();
   const canopyMat = new THREE.MeshStandardMaterial({
@@ -602,7 +566,7 @@ export function createForestCanopy(sunDir) {
       `);
   };
 
-  const maxClusters = Math.min(canopySlots.length, 690);
+  const maxClusters = Math.min(canopySlots.length, 620);
   const canopyInst = new THREE.InstancedMesh(clusterGeo, canopyMat, maxClusters);
   canopyInst.castShadow = true;
   canopyInst.receiveShadow = true;
@@ -639,7 +603,6 @@ export function createForestCanopy(sunDir) {
   canopyInst.updateMatrix();
   group.add(canopyInst);
 
-  // Localized diagonal golden crepuscular sunbeam shafts
   const shaftGeo = new THREE.PlaneGeometry(1.0, 1.0, 1, 1);
   const shaftMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,

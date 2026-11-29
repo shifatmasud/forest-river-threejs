@@ -9,15 +9,6 @@ import {
   createRng,
 } from './assets.js';
 
-// =========================================================================
-// PHOTOREALISTIC 3D FOREST UNDERSTORY & SMOOTH MOSSY RIVER BOULDERS
-//   - High-res 512x512 serrated Boston/sword fern frond CanvasTexture mapped
-//     onto 14 curved 3D arched frond strips -> razor-sharp botanical realism
-//   - Smoothly rounded subdivided 3D river boulders with real Poly Haven
-//     mossy_rock PBR + patchy velvety emerald moss caps
-//   - Veined 3D broadleaf tropical rosettes + delicate purple/coral wildflowers
-// =========================================================================
-
 function createHighFreqFernFrondTexture() {
   const w = 256, h = 512;
   const c = document.createElement('canvas');
@@ -25,7 +16,6 @@ function createHighFreqFernFrondTexture() {
   const ctx = c.getContext('2d');
   ctx.clearRect(0, 0, w, h);
 
-  // Central arching rachis stem
   const stemGrad = ctx.createLinearGradient(0, h, 0, 12);
   stemGrad.addColorStop(0, '#2c4a18');
   stemGrad.addColorStop(0.5, '#467422');
@@ -38,7 +28,6 @@ function createHighFreqFernFrondTexture() {
   ctx.lineTo(w * 0.5, 14);
   ctx.stroke();
 
-  // 26 pairs of finely serrated pinnae leaflets tapering naturally to the tip
   const pairs = 26;
   for (let i = 0; i < pairs; i++) {
     const t = i / (pairs - 1);
@@ -64,7 +53,6 @@ function createHighFreqFernFrondTexture() {
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.moveTo(0, -wid * 0.35);
-      // Subtly scalloped/serrated pinna edge
       const steps = 4;
       for (let s = 1; s <= steps; s++) {
         const st = s / steps;
@@ -83,7 +71,6 @@ function createHighFreqFernFrondTexture() {
       ctx.closePath();
       ctx.fill();
 
-      // Delicate midvein highlight
       ctx.strokeStyle = `rgba(${Math.min(255, R + 45)}, ${Math.min(255, G + 48)}, ${Math.min(180, B + 20)}, 0.45)`;
       ctx.lineWidth = 1.0;
       ctx.beginPath();
@@ -124,7 +111,6 @@ function createBroadleafTexture() {
   ctx.closePath();
   ctx.fill();
 
-  // Central midrib & lateral veins
   ctx.strokeStyle = 'rgba(176, 212, 92, 0.48)';
   ctx.lineWidth = 2.4;
   ctx.beginPath();
@@ -165,7 +151,6 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, cano
     shader.uniforms.uTime = windUniforms.uTime;
     shader.uniforms.uWindAmp = windUniforms.uWindAmp;
     shader.uniforms.uHazeColor = { value: hazeColor };
-    shader.uniforms.uTime = windUniforms.uTime;
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uWindAmp;\nuniform float uCanopyBlend;\nvarying vec3 vBotWorldPos;\nvarying vec3 vBotWorldNorm;\nvarying vec3 vBotLocalPos;')
@@ -220,9 +205,8 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, cano
   };
 }
 
-// 1. Smoothly rounded organic river boulder (subdivision 3, natural water-worn profile)
 function build3DRiverBoulderGeo() {
-  const geo = new THREE.IcosahedronGeometry(1.0, 2);
+  const geo = new THREE.IcosahedronGeometry(1.0, 1);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
@@ -237,11 +221,10 @@ function build3DRiverBoulderGeo() {
   return geo;
 }
 
-// 2. Curved 3D arched frond strips for finely serrated Boston/sword ferns (14 fronds x 4 segs)
 function build3DFernGeo() {
   const positions = [], uvs = [], indices = [];
   const rng = createRng(22911);
-  const frondCount = 15;
+  const frondCount = 12;
 
   for (let f = 0; f < frondCount; f++) {
     const inner = f < 5;
@@ -251,7 +234,7 @@ function build3DFernGeo() {
     const len = (inner ? 0.80 : 1.24) * (0.86 + rng() * 0.28);
     const wid = (inner ? 0.26 : 0.34) * (0.90 + rng() * 0.20);
     const archH = (inner ? 0.54 : 0.40) * (0.88 + rng() * 0.24);
-    const segs = 4;
+    const segs = 2;
     const base = positions.length / 3;
 
     for (let s = 0; s <= segs; s++) {
@@ -283,11 +266,10 @@ function build3DFernGeo() {
   return geo;
 }
 
-// 3. Curved 3D Broadleaf Tropical Rosette (veined lanceolate arched blades)
 function build3DBroadleafRosetteGeo() {
   const positions = [], uvs = [], indices = [];
   const rng = createRng(55103);
-  const leafCount = 12;
+  const leafCount = 10;
 
   for (let i = 0; i < leafCount; i++) {
     const inner = i < 4;
@@ -329,7 +311,6 @@ function build3DBroadleafRosetteGeo() {
   return geo;
 }
 
-// 4. Delicate 3D Wildflower Cluster (tiny violet-purple & coral blossoms)
 function build3DWildflowerGeo() {
   const positions = [], colors = [], indices = [];
   const rng = createRng(88421);
@@ -381,9 +362,6 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
 
-  // =========================================================================
-  // 1. SMOOTH MOSSY RIVER BOULDERS (Real Poly Haven mossy_rock PBR)
-  // =========================================================================
   const boulderGeo = build3DRiverBoulderGeo();
   const boulderMat = new THREE.MeshStandardMaterial({
     map: REAL_SCANS.mossRockDiff,
@@ -408,14 +386,12 @@ export function createRiverUnderstory(sunDir, windUniforms) {
       .replace('#include <common>', '#include <common>\nuniform vec3 uHazeColor;\nvarying vec3 vRockWorldPos;\nvarying vec3 vRockWorldNorm;')
       .replace('#include <color_fragment>', /* glsl */ `
         #include <color_fragment>
-        // Patchy velvety emerald moss caps on top of warm wet river granite
         float mossPatch = smoothstep(0.28, 0.74, vRockWorldNorm.y) * smoothstep(0.04, 0.36, vRockWorldPos.y);
         float noisePatch = 0.65 + 0.35 * sin(vRockWorldPos.x * 3.8 + vRockWorldPos.z * 2.9);
         vec3 mossCol = vec3(0.14, 0.28, 0.08);
         diffuseColor.rgb = mix(diffuseColor.rgb * 0.72, mossCol, mossPatch * noisePatch * 0.76);
         float wetRock = 1.0 - smoothstep(-0.04, 0.28, vRockWorldPos.y);
         diffuseColor.rgb *= mix(1.0, 0.48, wetRock);
-        // Animated golden-emerald underwater caustics dancing across submerged wet boulders!
         float subMask = (1.0 - smoothstep(-0.06, 0.05, vRockWorldPos.y)) * smoothstep(0.15, 0.85, vRockWorldNorm.y);
         float cPat = pow(0.5 + 0.5 * sin(vRockWorldPos.x * 5.2 + sin(vRockWorldPos.z * 4.1 - uTime * 1.15)) * cos(vRockWorldPos.z * 4.6 - uTime * 0.85), 3.0);
         diffuseColor.rgb += vec3(0.42, 0.62, 0.40) * cPat * subMask * 0.55;
@@ -479,9 +455,6 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   boulderInst.updateMatrix();
   group.add(boulderInst);
 
-  // =========================================================================
-  // 2. FINELY SERRATED 3D SWORD FERNS (High-Freq Frond Texture + 3D Arch)
-  // =========================================================================
   const fernTex = createHighFreqFernFrondTexture();
   const fernGeo = build3DFernGeo();
   const fernMat = new THREE.MeshStandardMaterial({
@@ -546,9 +519,6 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   fernInst.updateMatrix();
   group.add(fernInst);
 
-  // =========================================================================
-  // 3. VEINED 3D BROADLEAF TROPICAL ROSETTES (Tucked around mossy boulders)
-  // =========================================================================
   const rosTex = createBroadleafTexture();
   const rosGeo = build3DBroadleafRosetteGeo();
   const rosMat = new THREE.MeshStandardMaterial({
@@ -561,7 +531,6 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   attachBotanicalSSS(rosMat, sunDir, '#ccb448', 0.82, windUniforms, 0.34, 0.54);
 
   const rosSpots = [];
-  // Hero sunlit broadleaf rosette fans tucked right above the right-foreground mossy boulders (matches reference!)
   for (const hz of [14.8, 13.2, 11.6, 10.2, 8.8, 7.4, 6.0, 14.0]) {
     const cx = getRiverCenterX(hz);
     const hw = getRiverHalfWidth(hz);
@@ -606,9 +575,6 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   rosInst.updateMatrix();
   group.add(rosInst);
 
-  // =========================================================================
-  // 4. DELICATE PURPLE & WARM CORAL WILDFLOWER CLUSTERS ON BOTH BANKS
-  // =========================================================================
   const flowGeo = build3DWildflowerGeo();
   const flowMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
