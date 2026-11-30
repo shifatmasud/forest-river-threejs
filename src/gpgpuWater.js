@@ -52,21 +52,33 @@ const wakeShaderFs = /* glsl */ `
     vec2 p = v_uv * u_worldSize;
     vec2 a = u_p0 * u_worldSize;
     vec2 b = u_p1 * u_worldSize;
-    vec2 pa = p - a;
     vec2 ba = b - a;
     float segLen = length(ba);
-    float h = clamp(dot(pa, ba) / max(segLen * segLen, 1e-6), 0.0, 1.0);
-    float d = length(pa - ba * h);
-    float r = d / max(u_radius, 0.01);
-    if (r < 2.6) {
-      vec2 dir = ba / max(segLen, 1e-5);
-      float along = dot(p, dir);
-      float env = exp(-0.98 * r * r);
-      float chevron = 0.68 + 0.32 * sin(along * 8.5 - d * 10.5);
-      float profile = (1.0 - 0.64 * r * r) * env * chevron;
-      float tipTaper = smoothstep(0.0, 0.16, h) * mix(1.0, 0.88, smoothstep(0.84, 1.0, h));
-      info.g += profile * u_strength * tipTaper;
-      info.r += profile * u_strength * 0.22 * tipTaper;
+    if (segLen > 1e-4) {
+      vec2 dir = ba / segLen;
+      vec2 perp = vec2(-dir.y, dir.x);
+      // Coordinates relative to the moving bow tip 'b': behind > 0 trails behind pointer, side = lateral offset
+      vec2 rel = p - b;
+      float behind = -dot(rel, dir);
+      float side = abs(dot(rel, perp));
+
+      // True '^' Kelvin V-wake geometry: twin diverging V-arms at ~23 deg (tan = 0.42) + central bow trough
+      float wakeLen = max(1.65, segLen * 2.2);
+      if (behind > -u_radius * 0.9 && behind < wakeLen && side < wakeLen * 0.65) {
+        float bowFade = smoothstep(-u_radius * 0.75, u_radius * 0.22, behind);
+        float tailFade = 1.0 - smoothstep(wakeLen * 0.32, wakeLen, behind);
+        float armPos = 0.42 * max(behind, 0.0);
+        float armWidth = u_radius * (0.42 + 0.26 * (max(behind, 0.0) / wakeLen));
+        float armDist = abs(side - armPos);
+        // Twin raised '^' chevron crests + depressed wake trough along centerline
+        float vArms = exp(-pow(armDist / max(armWidth, 0.04), 2.0));
+        float trough = exp(-pow(side / max(u_radius * 0.55, 0.05), 2.0)) * smoothstep(0.0, u_radius * 0.5, behind);
+        float waveMod = 0.78 + 0.22 * cos(armDist * 14.0 - behind * 4.5);
+        // Invert sign slightly for raised arms vs dipped trough (u_strength is negative for impact)
+        float profile = (vArms * waveMod * 1.15 - trough * 0.55) * bowFade * tailFade;
+        info.g += profile * u_strength;
+        info.r += profile * u_strength * 0.28;
+      }
     }
     info.r = clamp(info.r, -0.85, 0.85);
     info.g = clamp(info.g, -0.42, 0.42);

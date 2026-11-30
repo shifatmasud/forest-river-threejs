@@ -235,8 +235,8 @@ function createForestTerrain(sunDir) {
           float subMask = 1.0 - smoothstep(-0.08, 0.04, vTerrainWorldPos.y);
           // Physically colored underwater riverbed: sunlit pale sandstone/limestone river pebbles, warm silt & patches of submerged river algae/moss
           float bedVar = sNoise(vTerrainWorldPos.xz * 0.42 + vec2(-1.8, 3.4));
-          vec3 dryWetPebble = pebbleScan * vec3(0.94, 0.84, 0.68);
-          vec3 subPebble = pebbleScan * mix(vec3(1.18, 1.06, 0.84), vec3(0.74, 0.86, 0.62), smoothstep(0.45, 0.82, bedVar));
+          vec3 dryWetPebble = pebbleScan * vec3(0.88, 0.76, 0.58);
+          vec3 subPebble = pebbleScan * mix(vec3(0.92, 0.78, 0.54), vec3(0.56, 0.62, 0.36), smoothstep(0.42, 0.82, bedVar));
           vec3 bedCol = mix(dryWetPebble, subPebble, subMask);
           vec3 groundScan = mix(leafScan * diffuseColor.rgb * 1.95, bedCol, wetMask);
 
@@ -273,9 +273,9 @@ function createForestTerrain(sunDir) {
           float dampBand = (1.0 - smoothstep(0.01, 0.26, vTerrainWorldPos.y)) * smoothstep(-0.03, 0.02, vTerrainWorldPos.y);
           reflectedLight.directDiffuse *= (1.0 - dampBand * 0.38);
           reflectedLight.indirectDiffuse *= (1.0 - dampBand * 0.26);
-          // Transmitted sky + sun skylight illuminating the submerged riverbed & wet stones naturally
+          // Warm golden-hour transmitted forest sunlight & skylight illuminating the submerged riverbed naturally
           float underMask = 1.0 - smoothstep(-0.06, 0.03, vTerrainWorldPos.y);
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.48, 0.50, 0.44) * underMask;
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.56, 0.49, 0.33) * underMask;
         }
       `)
       .replace('#include <fog_fragment>', /* glsl */ `
@@ -323,7 +323,12 @@ function createForestRiver(sunDir, renderer) {
   geometry.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
 
   const isMobileRt = (typeof window !== 'undefined') && (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || Math.min(window.innerWidth || 1280, window.innerHeight || 720) <= 520);
-  const gpgpu = renderer ? new GPGPUWater(renderer, isMobileRt ? 128 : 256, WATER_W, WATER_H) : null;
+  // Tight high-density 256x256 GPGPU domain focused on the interactive visible river corridor (20m x 34m around z=+2m)
+  // gives 4x sharper tap rings and '^' Kelvin wakes on phones with zero extra triangles and only ~1 MB VRAM!
+  const SIM_W = 20.0;
+  const SIM_H = 34.0;
+  const SIM_CZ = 2.0;
+  const gpgpu = renderer ? new GPGPUWater(renderer, 256, SIM_W, SIM_H) : null;
   const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, isMobileRt ? 40 : 64, isMobileRt ? 40 : 64), isMobileRt ? 256 : 512) : null;
   const rtOffW = isMobileRt ? 256 : 384;
   const rtOffH = isMobileRt ? 144 : 216;
@@ -352,10 +357,12 @@ function createForestRiver(sunDir, renderer) {
     out vec2 vSimUv;
     void main() {
       vDepth = aDepth;
-      vSimUv = uv;
       vec3 p = position;
-      float waveMask = smoothstep(0.0, 0.28, aDepth);
-      vec4 sim = texture(uWaterSim, uv);
+      vec2 sUv = vec2(p.x / 20.0 + 0.5, 0.5 - (p.z - 2.0) / 34.0);
+      vSimUv = sUv;
+      float inSim = step(0.01, sUv.x) * step(sUv.x, 0.99) * step(0.01, sUv.y) * step(sUv.y, 0.99);
+      float waveMask = smoothstep(0.0, 0.28, aDepth) * inSim;
+      vec4 sim = texture(uWaterSim, clamp(sUv, vec2(0.01), vec2(0.99)));
       float amb = sin(p.x * 1.45 + uTime * 1.2) * 0.003 + cos(p.z * 1.15 - uTime * 1.45) * 0.0035;
       p.y += (sim.r * 0.16 + amb) * waveMask;
       vec4 worldPos = modelMatrix * vec4(p, 1.0);
@@ -403,15 +410,17 @@ function createForestRiver(sunDir, renderer) {
       float depth = max(vDepth, 0.0);
       if (depth <= 0.001) discard;
 
-      // Pure physical surface normal: GPGPU 2D wave solver + ultra-subtle smooth current swell (NO fake micro-ripple noise texture!)
+      // Pure physical surface normal: high-density 256x256 GPGPU 2D wave solver + ultra-subtle smooth current swell (NO fake micro-ripple noise texture!)
+      float simEdgeFade = smoothstep(0.01, 0.08, vSimUv.x) * smoothstep(0.99, 0.92, vSimUv.x)
+                        * smoothstep(0.01, 0.08, vSimUv.y) * smoothstep(0.99, 0.92, vSimUv.y);
       vec4 sim = texture(uWaterSim, clamp(vSimUv, vec2(0.01), vec2(0.99)));
       float shallowDamp = smoothstep(0.02, 0.28, depth);
-      vec2 simN = sim.ba * shallowDamp;
+      vec2 simN = sim.ba * shallowDamp * simEdgeFade;
       vec2 smoothSwell = vec2(
         cos(vWorldPos.x * 1.35 + vWorldPos.z * 0.45 - uTime * 0.95) * 0.008,
         sin(vWorldPos.z * 1.10 - vWorldPos.x * 0.35 - uTime * 1.25) * 0.010
       ) * shallowDamp;
-      vec2 totalXZ = smoothSwell + simN * 1.45;
+      vec2 totalXZ = smoothSwell + simN * 1.85;
       vec3 N = normalize(vec3(totalXZ.x, 1.0, totalXZ.y));
       vec3 V = normalize(cameraPosition - vWorldPos);
       vec3 L = normalize(uSunDir);
@@ -454,21 +463,21 @@ function createForestRiver(sunDir, renderer) {
       submergedBed += vec3(softCaus) * smoothstep(0.02, 0.14, validThickness) * exp(-effectivePath * 0.72);
 
       // =====================================================================
-      // 2. PURE FRESHWATER BEER-LAMBERT DEPTH ATTENUATION (ZERO WATER DYE!)
-      //    Colorless water: red attenuates faster with depth than green/blue,
-      //    so sunlit underwater pebbles & boulders naturally shift with depth.
+      // 2. PURE WOODLAND FRESHWATER BEER-LAMBERT DEPTH ATTENUATION (ZERO WATER DYE!)
+      //    Crystal-clear shallow-to-mid clarity so warm sunlit river pebbles &
+      //    submerged boulders stay luminous and color-harmonized with the forest.
       // =====================================================================
-      vec3 sigmaA = vec3(0.72, 0.30, 0.24);
+      vec3 sigmaA = vec3(0.46, 0.36, 0.48);
       vec3 transmittance = exp(-effectivePath * sigmaA);
       vec3 refractedColor = submergedBed * transmittance;
 
       // =====================================================================
-      // 3. EXACT SCHLICK FRESNEL (F0 = 0.02 air->water) + TRUE ENVIRONMENT REFLECTION
+      // 3. EXACT SCHLICK FRESNEL + TRUE ENVIRONMENT REFLECTION
       //    L_out = (1 - F) * L_refracted + F * L_reflected + L_specular
       // =====================================================================
       float NoV = clamp(dot(N, V), 0.0, 1.0);
-      float fresnel = (0.02 + 0.98 * pow(1.0 - NoV, 4.2)) * uReflectStrength;
-      fresnel = clamp(fresnel, 0.02, 0.94);
+      float fresnel = (0.06 + 0.94 * pow(1.0 - NoV, 3.6)) * uReflectStrength;
+      fresnel = clamp(fresnel, 0.06, 0.94);
 
       vec2 ndc = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
       vec2 reflShift = (smoothSwell * 0.12 + vec2(simN.x * 0.28, simN.y * 0.40)) * mix(0.35, 1.0, shallowDamp);
@@ -476,18 +485,53 @@ function createForestRiver(sunDir, renderer) {
       vec3 reflCol = texture(uReflectionMap, clamp(baseUV, 0.004, 0.996)).rgb;
       vec3 reflSrgb = pow(max(reflCol, vec3(0.0)), vec3(1.0 / 2.2));
 
-      // Crystal-clear refractive shore transitioning smoothly into Fresnel environment reflection
-      float shoreReflMask = smoothstep(0.03, 0.58, depth);
-      vec3 color = mix(refractedColor, reflSrgb, clamp(fresnel * mix(0.14, 1.0, shoreReflMask), 0.02, 0.92));
+      // Crystal-clear refractive shore transitioning smoothly into crisp Fresnel environment reflection
+      float shoreReflMask = smoothstep(0.04, 0.52, depth);
+      vec3 color = mix(refractedColor, reflSrgb, clamp(fresnel * mix(0.16, 1.0, shoreReflMask), 0.04, 0.92));
 
       // Pure white-gold sun specular glint (no artificial sky-ripple paint)
       vec3 H = normalize(L + V);
       float NoH = max(dot(N, H), 0.0);
-      float sunGlint = pow(NoH, 220.0) * 0.85 * (0.35 + 0.65 * fresnel);
-      color += vec3(1.0, 0.95, 0.86) * sunGlint * smoothstep(0.05, 0.22, depth);
+      float sunGlint = pow(NoH, 200.0) * 0.92 * (0.35 + 0.65 * fresnel);
+      color += vec3(1.0, 0.95, 0.85) * sunGlint * smoothstep(0.04, 0.20, depth);
+
+      // =====================================================================
+      // 4. VOLUMETRIC SELF-SHADOWED SHORE & BOULDER LIP FOAM (2-tap sun relief)
+      //    Sunlit creamy bubble crests + warm shaded undersides right where water
+      //    kisses the wet bank and wraps around submerged boulders!
+      // =====================================================================
+      vec2 fFlow = vec2(0.0, -uTime * 0.18);
+      vec2 fPos = vWorldPos.xz;
+      float fMacro  = noise(fPos * 2.4 + fFlow * 0.7) * 0.55 + noise(fPos * 6.2 + fFlow * 1.2) * 0.45;
+      float fMicro  = noise(fPos * 16.0 + fFlow * 1.5) * 0.60 + noise(fPos * 32.0 - fFlow * 1.1) * 0.40;
+      float fHeight = fMacro * 0.58 + fMicro * 0.42;
+
+      // Directional sun-step sample for genuine 3D volumetric foam crest lighting & underside self-shadowing
+      vec2 sunOff = normalize(L.xz + vec2(0.0001)) * 0.075;
+      float fMacroS = noise((fPos + sunOff) * 2.4 + fFlow * 0.7) * 0.55 + noise((fPos + sunOff) * 6.2 + fFlow * 1.2) * 0.45;
+      float fMicroS = noise((fPos + sunOff) * 16.0 + fFlow * 1.5) * 0.60 + noise((fPos + sunOff) * 32.0 - fFlow * 1.1) * 0.40;
+      float fHeightS = fMacroS * 0.58 + fMicroS * 0.42;
+      float foamSunLit = clamp(0.56 + (fHeight - fHeightS) * 4.4, 0.24, 1.0);
+
+      // Meniscus shore lip (depth 0.02..0.22m) + submerged boulder contact collar (validThickness 0.02..0.20m) + gentle eddy lace
+      float shoreLip = exp(-pow((depth - 0.10) / 0.11, 2.0)) * smoothstep(0.015, 0.055, depth);
+      float rockCollar = exp(-pow((validThickness - 0.09) / 0.10, 2.0)) * smoothstep(0.015, 0.05, validThickness) * smoothstep(0.08, 0.25, depth);
+      float eddyBand = exp(-pow((depth - 0.34) / 0.20, 2.0));
+
+      float bubbleCore = smoothstep(0.36, 0.74, fHeight) * smoothstep(0.30, 0.76, fMicro);
+      float eddyLace   = smoothstep(0.46, 0.82, fHeight) * smoothstep(0.42, 0.82, fMicro);
+
+      float dist = length(cameraPosition - vWorldPos);
+      float foamFade = 1.0 - smoothstep(24.0, 52.0, dist);
+      float foamDensity = clamp(((shoreLip + rockCollar * 0.75) * bubbleCore * 1.15 + eddyBand * eddyLace * 0.45) * foamFade, 0.0, 0.82);
+
+      // Warm golden-hour volumetric foam: sunlit cream crests + warm mossy-olive shaded foam bellies
+      vec3 foamShadowCol = vec3(0.42, 0.40, 0.33);
+      vec3 foamCrestCol  = vec3(0.96, 0.92, 0.82);
+      vec3 volFoamCol = mix(foamShadowCol, foamCrestCol, foamSunLit);
+      color = mix(color, volFoamCol, foamDensity * 0.72);
 
       // Distance aerial perspective matching scene fog
-      float dist = length(cameraPosition - vWorldPos);
       float riverMist = smoothstep(32.0, 80.0, dist) * 0.42;
       color = mix(color, vec3(0.72, 0.58, 0.43), riverMist);
 
@@ -576,8 +620,8 @@ function createForestRiver(sunDir, renderer) {
   mesh.add(sprayPoints);
 
   function worldToSimUv(wx, wz) {
-    const u = (wx / WATER_W) + 0.5;
-    const v = 0.5 - ((wz - WATER_CZ) / WATER_H);
+    const u = (wx / SIM_W) + 0.5;
+    const v = 0.5 - ((wz - SIM_CZ) / SIM_H);
     return [clamp(u, 0.04, 0.96), clamp(v, 0.04, 0.96)];
   }
 
@@ -800,7 +844,7 @@ function createForestRiver(sunDir, renderer) {
       void main() {
         float edge = smoothstep(0.0, 0.35, vUv.x) * smoothstep(1.0, 0.65, vUv.x) * smoothstep(0.0, 0.45, vUv.y) * smoothstep(1.0, 0.50, vUv.y);
         float n = mN(vUv * vec2(3.2, 1.8) + vec2(uTime * 0.035, 0.0)) * 0.65 + mN(vUv * vec2(6.4, 3.6) - vec2(uTime * 0.025, 0.0)) * 0.35;
-        float a = edge * smoothstep(0.42, 0.88, n) * 0.055;
+        float a = edge * smoothstep(0.48, 0.92, n) * 0.024;
         fragColor = vec4(0.98, 0.86, 0.68, a);
       }
     `,
