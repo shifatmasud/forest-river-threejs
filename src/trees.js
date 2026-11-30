@@ -392,14 +392,16 @@ export function createForestCanopy(sunDir) {
           priority: isHero ? 5 : 2,
         });
       }
-      const inSkyNotchMid = (pMid2.y > 7.4 && pMid2.z > -12.0 && Math.abs(pMid2.x - getRiverCenterX(pMid2.z)) < 4.4);
-      if (!inSkyNotchMid) {
-        canopySlots.push({
-          x: pMid2.x, y: pMid2.y + 0.3, z: pMid2.z,
-          scale: (isHero ? 2.75 : 2.25) * (0.88 + rng() * 0.30),
-          sunLit: x > 0 ? 0.96 : 0.58,
-          priority: isHero ? 5 : 2,
-        });
+      if (!isFar) {
+        const inSkyNotchMid = (pMid2.y > 7.4 && pMid2.z > -12.0 && Math.abs(pMid2.x - getRiverCenterX(pMid2.z)) < 4.4);
+        if (!inSkyNotchMid) {
+          canopySlots.push({
+            x: pMid2.x, y: pMid2.y + 0.3, z: pMid2.z,
+            scale: (isHero ? 2.75 : 2.25) * (0.88 + rng() * 0.30),
+            sunLit: x > 0 ? 0.96 : 0.58,
+            priority: isHero ? 5 : 2,
+          });
+        }
       }
     }
 
@@ -409,7 +411,7 @@ export function createForestCanopy(sunDir) {
     if (!inSkyApex) {
       canopySlots.push({
         x: apexPt.x, y: apexPt.y + 0.5, z: apexPt.z,
-        scale: (isHero ? 3.25 : 2.55) * (0.90 + rng() * 0.28),
+        scale: (isHero ? 3.25 : 2.95) * (0.90 + rng() * 0.28),
         sunLit: x > 0 ? 1.0 : 0.72,
         priority: isHero ? 5 : 2,
       });
@@ -709,8 +711,9 @@ export function createForestCanopy(sunDir) {
       `);
   };
 
-  const maxClusters = Math.min(canopySlots.length, 680);
+  const maxClusters = canopySlots.length;
   const canopyInst = new THREE.InstancedMesh(clusterGeo, canopyMat, maxClusters);
+  canopyInst.frustumCulled = false;
   canopyInst.castShadow = true;
   canopyInst.receiveShadow = true;
   const canopyDepthMat = new THREE.MeshDepthMaterial({
@@ -815,6 +818,7 @@ export function createForestCanopy(sunDir) {
   ];
   const shaftInst = new THREE.InstancedMesh(shaftGeo, shaftMat, shaftSpecs.length);
   shaftInst.renderOrder = 3;
+  shaftInst.frustumCulled = false;
   shaftSpecs.forEach((s, i) => {
     dummy.position.set(s.x, s.y, s.z);
     dummy.rotation.set(0, s.ry, s.rz);

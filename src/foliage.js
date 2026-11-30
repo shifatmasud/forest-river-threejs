@@ -492,6 +492,7 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   }
 
   const boulderInst = new THREE.InstancedMesh(boulderGeo, boulderMat, boulderList.length);
+  boulderInst.frustumCulled = false;
   boulderInst.castShadow = true;
   boulderInst.receiveShadow = true;
   boulderList.forEach((b, i) => {
@@ -554,6 +555,7 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   }
 
   const fernInst = new THREE.InstancedMesh(fernGeo, fernMat, fernSpots.length);
+  fernInst.frustumCulled = false;
   fernInst.castShadow = true;
   fernInst.receiveShadow = true;
   fernInst.customDepthMaterial = new THREE.MeshDepthMaterial({
@@ -614,6 +616,7 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   }
 
   const rosInst = new THREE.InstancedMesh(rosGeo, rosMat, rosSpots.length);
+  rosInst.frustumCulled = false;
   rosInst.castShadow = true;
   rosInst.receiveShadow = true;
   rosInst.customDepthMaterial = new THREE.MeshDepthMaterial({
@@ -662,6 +665,7 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   }
 
   const flowInst = new THREE.InstancedMesh(flowGeo, flowMat, flowSpots.length);
+  flowInst.frustumCulled = false;
   flowInst.castShadow = true;
   flowInst.receiveShadow = true;
   flowSpots.forEach((f, i) => {

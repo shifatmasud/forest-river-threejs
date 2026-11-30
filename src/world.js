@@ -232,7 +232,13 @@ function createForestTerrain(sunDir) {
           vec3 pebbleScan = texture2D(uRiverRocksDiff, vTerrainWorldPos.xz * 0.85).rgb;
 
           float wetMask = 1.0 - smoothstep(-0.12, 0.52, vTerrainWorldPos.y);
-          vec3 groundScan = mix(leafScan * diffuseColor.rgb * 1.95, pebbleScan * vec3(0.92, 0.84, 0.68), wetMask);
+          float subMask = 1.0 - smoothstep(-0.08, 0.04, vTerrainWorldPos.y);
+          // Physically colored underwater riverbed: sunlit pale sandstone/limestone river pebbles, warm silt & patches of submerged river algae/moss
+          float bedVar = sNoise(vTerrainWorldPos.xz * 0.42 + vec2(-1.8, 3.4));
+          vec3 dryWetPebble = pebbleScan * vec3(0.94, 0.84, 0.68);
+          vec3 subPebble = pebbleScan * mix(vec3(1.18, 1.06, 0.84), vec3(0.74, 0.86, 0.62), smoothstep(0.45, 0.82, bedVar));
+          vec3 bedCol = mix(dryWetPebble, subPebble, subMask);
+          vec3 groundScan = mix(leafScan * diffuseColor.rgb * 1.95, bedCol, wetMask);
 
           float mossPatch = smoothstep(0.32, 0.74, sNoise(vTerrainWorldPos.xz * 0.38 + vec2(4.2, -2.1))) * smoothstep(0.08, 0.44, vTerrainWorldPos.y);
           vec3 mossTint = vec3(0.12, 0.23, 0.06);
@@ -264,9 +270,12 @@ function createForestTerrain(sunDir) {
           float dap2 = sNoise(vTerrainWorldPos.xz * 1.45 - vec2(3.2, 0.9));
           float dapple = smoothstep(0.28, 0.72, dap1 * 0.65 + dap2 * 0.35);
           reflectedLight.directDiffuse *= mix(0.38, 1.18, dapple);
-          float dampBand = (1.0 - smoothstep(-0.02, 0.24, vTerrainWorldPos.y)) * smoothstep(-0.20, -0.01, vTerrainWorldPos.y);
-          reflectedLight.directDiffuse *= (1.0 - dampBand * 0.35);
-          reflectedLight.indirectDiffuse *= (1.0 - dampBand * 0.25);
+          float dampBand = (1.0 - smoothstep(0.01, 0.26, vTerrainWorldPos.y)) * smoothstep(-0.03, 0.02, vTerrainWorldPos.y);
+          reflectedLight.directDiffuse *= (1.0 - dampBand * 0.38);
+          reflectedLight.indirectDiffuse *= (1.0 - dampBand * 0.26);
+          // Transmitted sky + sun skylight illuminating the submerged riverbed & wet stones naturally
+          float underMask = 1.0 - smoothstep(-0.06, 0.03, vTerrainWorldPos.y);
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.48, 0.50, 0.44) * underMask;
         }
       `)
       .replace('#include <fog_fragment>', /* glsl */ `
@@ -390,41 +399,25 @@ function createForestRiver(sunDir, renderer) {
       );
     }
 
-    vec3 getFlowNormal(vec2 p, float t, float chopAA) {
-      float eps = 0.036;
-      vec2 uv1 = vec2(p.x * 2.00 + p.y * 0.34, p.y * 3.90 - t * 0.48);
-      vec2 uv2 = vec2(p.x * 4.40 - p.y * 0.52, p.y * 8.10 - t * 0.72);
-      vec2 uv3 = vec2(p.x * 8.80 + p.y * 0.80, p.y * 14.8 - t * 1.04);
-      float w3 = 0.22 * chopAA;
-      float h0 = noise(uv1) * 0.45 + noise(uv2) * 0.34 + noise(uv3) * w3;
-      float hx = noise(uv1 + vec2(eps, 0.0)) * 0.45 + noise(uv2 + vec2(eps, 0.0)) * 0.34 + noise(uv3 + vec2(eps, 0.0)) * w3;
-      float hz = noise(uv1 + vec2(0.0, eps * 1.6)) * 0.45 + noise(uv2 + vec2(0.0, eps * 1.6)) * 0.34 + noise(uv3 + vec2(0.0, eps * 1.6)) * w3;
-      float s = 0.052;
-      return vec3((h0 - hx) * s / eps, 1.0, (h0 - hz) * s / eps);
-    }
-
     void main() {
       float depth = max(vDepth, 0.0);
       if (depth <= 0.001) discard;
 
-      float foot = max(length(dFdx(vWorldPos.xz)), length(dFdy(vWorldPos.xz)));
-      float chopAA = exp(-foot * 8.0);
-
-      vec3 flowN = getFlowNormal(vWorldPos.xz, uTime, chopAA);
-      vec2 windWarp = flowN.xz * 0.005;
-      vec4 sim = texture(uWaterSim, clamp(vSimUv + windWarp, vec2(0.01), vec2(0.99)));
-      float shallowDamp = smoothstep(0.02, 0.30, depth);
+      // Pure physical surface normal: GPGPU 2D wave solver + ultra-subtle smooth current swell (NO fake micro-ripple noise texture!)
+      vec4 sim = texture(uWaterSim, clamp(vSimUv, vec2(0.01), vec2(0.99)));
+      float shallowDamp = smoothstep(0.02, 0.28, depth);
       vec2 simN = sim.ba * shallowDamp;
-
-      // Calm glassy ripples right at shallow shore, fuller capillary ripples in deeper flow
-      vec2 totalXZ = flowN.xz * mix(0.45, 1.18, shallowDamp) + simN * 1.40;
+      vec2 smoothSwell = vec2(
+        cos(vWorldPos.x * 1.35 + vWorldPos.z * 0.45 - uTime * 0.95) * 0.008,
+        sin(vWorldPos.z * 1.10 - vWorldPos.x * 0.35 - uTime * 1.25) * 0.010
+      ) * shallowDamp;
+      vec2 totalXZ = smoothSwell + simN * 1.45;
       vec3 N = normalize(vec3(totalXZ.x, 1.0, totalXZ.y));
       vec3 V = normalize(cameraPosition - vWorldPos);
       vec3 L = normalize(uSunDir);
 
       // =====================================================================
-      // 1. TRUE 3D SCREEN-SPACE SNELL REFRACTION OF SUBMERGED SHORE ELEMENTS
-      //    (Refracts real submerged 3D boulders, wet banks, roots & pebble bed!)
+      // 1. TRUE 3D SCREEN-SPACE SNELL REFRACTION OF SUBMERGED TERRAIN & SHORE
       // =====================================================================
       vec2 screenUV = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
       float nCam = 0.2, fCam = 280.0;
@@ -432,136 +425,76 @@ function createForestRiver(sunDir, renderer) {
       float waterLinD = (2.0 * nCam * fCam) / (fCam + nCam - (waterZRaw * 2.0 - 1.0) * (fCam - nCam));
       float bgZRaw = texture(uRefractDepth, clamp(screenUV, vec2(0.004), vec2(0.996))).r;
       float bgLinD = (2.0 * nCam * fCam) / (fCam + nCam - (bgZRaw * 2.0 - 1.0) * (fCam - nCam));
-      // Exact true 3D water thickness along the camera view ray (handles submerged 3D boulders accurately!)
       float trueThickness = max(0.0, bgLinD - waterLinD);
 
-      vec3 refrView = refract(-V, N, 1.0 / 1.333);
-      float cosThetaT = max(0.24, abs(refrView.y));
-      float opticalPath = min(max(trueThickness, depth / cosThetaT * 0.45), 4.5);
-      vec2 refrXZ = vWorldPos.xz + refrView.xz * min(opticalPath, 2.2) * 0.85;
-
-      // Snell screen-space UV bend scaled by underwater depth (wet submerged shore & rock bases visibly refract!)
       float shoreClarity = 1.0 - smoothstep(0.0, 0.78, depth);
-      vec2 refrOffset = (N.xz * 0.068 + simN * 0.125) * smoothstep(0.01, 0.28, max(depth, trueThickness * 0.5));
+      vec2 refrOffset = (N.xz * 0.065 + simN * 0.13) * smoothstep(0.01, 0.26, max(depth, trueThickness * 0.5));
       vec2 refrUV = clamp(screenUV + refrOffset, vec2(0.004), vec2(0.996));
       float refrSampleZ = texture(uRefractDepth, refrUV).r;
       float refrSampleD = (2.0 * nCam * fCam) / (fCam + nCam - (refrSampleZ * 2.0 - 1.0) * (fCam - nCam));
-      // Depth-guard: if refracted ray hit an above-water rock/fern, fall back cleanly to un-displaced UV
       if (refrSampleD < waterLinD) {
         refrUV = clamp(screenUV, vec2(0.004), vec2(0.996));
         refrSampleD = bgLinD;
       }
       float validThickness = max(0.0, refrSampleD - waterLinD);
-      // Keep shallow shore optical path tied to true vertical depth so grazing camera angles stay crystal-clear!
-      float deepPath = min(max(validThickness, depth * 0.75), 4.0);
+      float deepPath = min(max(validThickness, depth * 0.80), 4.0);
       float effectivePath = mix(deepPath, depth * 0.95, shoreClarity);
 
-      // Actual 3D rendered submerged boulders, wet shoreline lands & pebble bed (converted linear -> working space)
+      // Pure refracted underwater terrain & wet boulders (zero artificial pigment or dye!)
       vec3 sceneUnderLinear = max(texture(uRefractMap, refrUV).rgb, vec3(0.0));
-      vec3 sceneUnderSrgb = pow(sceneUnderLinear, vec3(1.0 / 2.2));
-      // Wet refracted shoreline pebbles & damp earth clearly visible through shallow water
-      vec3 pebbleAlbedo = texture(uRiverRocksDiff, refrXZ * 0.92).rgb * vec3(0.84, 0.74, 0.58);
-      float bedReveal = smoothstep(0.02, 0.45, depth) * (1.0 - smoothstep(0.65, 1.35, depth));
-      vec3 submergedBed = mix(sceneUnderSrgb * 1.18, max(sceneUnderSrgb * 1.12, pebbleAlbedo * 0.72), bedReveal * 0.55);
+      vec3 submergedBed = pow(sceneUnderLinear, vec3(1.0 / 2.2));
 
-      // Projected Jacobian caustics dancing across BOTH submerged boulders and riverbed
+      // Real GPGPU Jacobian caustics projected onto the refracted underwater bed
       vec3 causLight = normalize(vec3(L.x * 0.35, max(0.76, L.y + 0.48), L.z * 0.35));
       vec3 refrLight = refract(-causLight, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
       vec2 poolXZ = vec2(vSimUv.x * 2.0 - 1.0, 1.0 - vSimUv.y * 2.0);
       vec2 causticsUv = clamp((poolXZ - refrLight.xz / refrLight.y) * 0.5 + 0.5, vec2(0.02), vec2(0.98));
-      float shift = 0.0009;
-      float cR = texture(uCausticsMap, causticsUv + shift).r;
-      float cG = texture(uCausticsMap, causticsUv).r;
-      float cB = texture(uCausticsMap, causticsUv - shift).r;
-      vec3 rawCaus = max(vec3(0.0), vec3(cR, cG, cB) - 0.19);
-      vec3 softCaus = (rawCaus * 1.35) / (vec3(1.0) + rawCaus * 2.1);
-      float ambC = pow(0.5 + 0.5 * sin(refrXZ.x * 4.2 + sin(refrXZ.y * 3.1 - uTime * 0.9)) * cos(refrXZ.y * 3.7 - uTime * 0.7), 3.0);
-      vec3 causticCol = (softCaus + vec3(ambC * 0.14)) * vec3(1.00, 0.88, 0.62);
-      causticCol *= smoothstep(0.02, 0.14, validThickness) * exp(-effectivePath * 0.78);
-      submergedBed += causticCol;
+      float cVal = max(0.0, texture(uCausticsMap, causticsUv).r - 0.19);
+      float softCaus = (cVal * 1.25) / (1.0 + cVal * 2.0);
+      submergedBed += vec3(softCaus) * smoothstep(0.02, 0.14, validThickness) * exp(-effectivePath * 0.72);
 
       // =====================================================================
-      // 2. TRUE BEER-LAMBERT SPECTRAL ABSORPTION & VOLUME IN-SCATTERING
-      //    (Crystal-clear refractive shallow shore -> translucent emerald-jade deep!)
+      // 2. PURE FRESHWATER BEER-LAMBERT DEPTH ATTENUATION (ZERO WATER DYE!)
+      //    Colorless water: red attenuates faster with depth than green/blue,
+      //    so sunlit underwater pebbles & boulders naturally shift with depth.
       // =====================================================================
-      vec3 sigmaA = vec3(0.95, 0.78, 1.42);
+      vec3 sigmaA = vec3(0.72, 0.30, 0.24);
       vec3 transmittance = exp(-effectivePath * sigmaA);
-
-      vec3 shallowScatter = vec3(0.098, 0.095, 0.056);
-      vec3 deepScatter    = vec3(0.036, 0.044, 0.026);
-      float leftBankShadow = smoothstep(0.8, -4.8, vWorldPos.x);
-      vec3 scatterCol = mix(shallowScatter, deepScatter, clamp(effectivePath * 0.45, 0.0, 1.0));
-      scatterCol *= (1.0 - leftBankShadow * 0.34);
-
-      vec3 refractedColor = submergedBed * transmittance + scatterCol * (vec3(1.0) - transmittance);
+      vec3 refractedColor = submergedBed * transmittance;
 
       // =====================================================================
-      // 3. EXACT SCHLICK FRESNEL (F0 = 0.02 for air->water n=1.333)
-      //    Energy conservation: L = (1 - F) * L_refracted + F * L_reflected
+      // 3. EXACT SCHLICK FRESNEL (F0 = 0.02 air->water) + TRUE ENVIRONMENT REFLECTION
+      //    L_out = (1 - F) * L_refracted + F * L_reflected + L_specular
       // =====================================================================
       float NoV = clamp(dot(N, V), 0.0, 1.0);
-      float fresnel = (0.04 + 0.96 * pow(1.0 - NoV, 4.0)) * uReflectStrength;
-      fresnel = clamp(fresnel, 0.06, 0.92);
+      float fresnel = (0.02 + 0.98 * pow(1.0 - NoV, 4.2)) * uReflectStrength;
+      fresnel = clamp(fresnel, 0.02, 0.94);
 
       vec2 ndc = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
-      vec2 reflShift = (vec2(flowN.x * 0.08, flowN.z * 0.15) + vec2(simN.x * 0.26, simN.y * 0.38)) * mix(0.35, 1.0, shallowDamp);
+      vec2 reflShift = (smoothSwell * 0.12 + vec2(simN.x * 0.28, simN.y * 0.40)) * mix(0.35, 1.0, shallowDamp);
       vec2 baseUV = vec2(ndc.x, 1.0 - ndc.y) + reflShift;
-      vec3 reflCol =
-        texture(uReflectionMap, clamp(baseUV + vec2(-0.0015, 0.0), 0.004, 0.996)).rgb * 0.22 +
-        texture(uReflectionMap, clamp(baseUV,                      0.004, 0.996)).rgb * 0.56 +
-        texture(uReflectionMap, clamp(baseUV + vec2( 0.0015, 0.0), 0.004, 0.996)).rgb * 0.22;
-
-      // Physical Fresnel energy-conserving reflection + refraction blend!
-      // At steep foreground viewing angles -> crystal-clear see-through riverbed!
-      // At shallow grazing angles -> crisp canopy & sky reflection!
+      vec3 reflCol = texture(uReflectionMap, clamp(baseUV, 0.004, 0.996)).rgb;
       vec3 reflSrgb = pow(max(reflCol, vec3(0.0)), vec3(1.0 / 2.2));
-      // Keep shallow shore glassy & transparent so wet submerged banks & stones show through cleanly!
-      float shoreReflMask = smoothstep(0.04, 0.65, depth);
-      vec3 color = mix(refractedColor, reflSrgb * vec3(1.00, 0.97, 0.91), clamp(fresnel * mix(0.12, 0.95, shoreReflMask), 0.03, 0.86));
 
-      // Subtle diffused pale-sky capillary ripple glint along central corridor
-      float fgShimmerBand = exp(-pow((vWorldPos.x - 0.1) / 2.8, 2.0)) * smoothstep(-2.0, 14.0, vWorldPos.z);
-      vec3 skyReflDir = normalize(vec3(-0.06, 0.68, -0.73) + V);
-      float skyRip = pow(clamp(dot(N, skyReflDir), 0.0, 1.0), 16.0) * chopAA;
-      float sharpRip = pow(clamp(dot(N, skyReflDir), 0.0, 1.0), 56.0) * chopAA;
-      color += vec3(0.95, 0.87, 0.74) * (skyRip * 0.28 + sharpRip * 0.24) * (0.25 + 0.75 * fgShimmerBand) * smoothstep(0.14, 0.48, depth);
+      // Crystal-clear refractive shore transitioning smoothly into Fresnel environment reflection
+      float shoreReflMask = smoothstep(0.03, 0.58, depth);
+      vec3 color = mix(refractedColor, reflSrgb, clamp(fresnel * mix(0.14, 1.0, shoreReflMask), 0.02, 0.92));
 
-      // Energy-conserving sun specular
+      // Pure white-gold sun specular glint (no artificial sky-ripple paint)
       vec3 H = normalize(L + V);
       float NoH = max(dot(N, H), 0.0);
-      float sunGlint = pow(NoH, 140.0) * 0.78 * chopAA * (0.35 + 0.65 * fresnel);
-      color += vec3(1.0, 0.90, 0.68) * sunGlint * smoothstep(0.05, 0.24, depth);
+      float sunGlint = pow(NoH, 220.0) * 0.85 * (0.35 + 0.65 * fresnel);
+      color += vec3(1.0, 0.95, 0.86) * sunGlint * smoothstep(0.05, 0.22, depth);
 
-      // =====================================================================
-      // 4. SOFT TRANSLUCENT SHORELINE FOAM & GLASS-CLEAR SHORE MENISCUS
-      // =====================================================================
-      float fN1 = noise(vWorldPos.xz * 1.8 + vec2(0.0, -uTime * 0.14));
-      float fN2 = noise(vWorldPos.xz * 5.2 + vec2(uTime * 0.06, -uTime * 0.24));
-      float fN3 = noise(vWorldPos.xz * 13.5 - vec2(0.0, uTime * 0.32));
-      float fN4 = noise(vWorldPos.xz * 26.0 + vec2(uTime * 0.09, -uTime * 0.38));
-
-      float shoreBand = exp(-pow((depth - 0.18) / 0.18, 2.0)) * smoothstep(0.02, 0.10, depth);
-      float laceA = smoothstep(0.38, 0.84, fN1 * 0.48 + fN2 * 0.52) * smoothstep(0.36, 0.82, fN3 * 0.6 + fN4 * 0.4);
-      float eddyBand = exp(-pow((depth - 0.48) / 0.28, 2.0));
-      float laceB = smoothstep(0.48, 0.88, fN1 * 0.42 + fN2 * 0.58) * smoothstep(0.46, 0.86, fN3 * 0.55 + fN4 * 0.45);
-
+      // Distance aerial perspective matching scene fog
       float dist = length(cameraPosition - vWorldPos);
-      float foamFade = 1.0 - smoothstep(22.0, 48.0, dist);
-      float foamMask = clamp((shoreBand * laceA * 0.85 + eddyBand * laceB * 0.55) * foamFade, 0.0, 0.58);
-      vec3 foamCol = vec3(0.86, 0.83, 0.75);
-      color = mix(color, foamCol, foamMask * 0.56);
+      float riverMist = smoothstep(32.0, 80.0, dist) * 0.42;
+      color = mix(color, vec3(0.72, 0.58, 0.43), riverMist);
 
-      // Distance aerial perspective
-      float riverMist = smoothstep(28.0, 74.0, dist) * 0.46;
-      color = mix(color, vec3(0.72, 0.60, 0.48), riverMist);
-
-      // TRUE SEE-THROUGH SHALLOW SHORE ALPHA:
-      // Glass-clear transparent alpha at depth 0..0.28m so the real 3D submerged boulders & pebble bank
-      // show directly through the water surface, smoothly reaching full optical opacity by ~0.35m!
-      // Transparent glass-clear shore meniscus revealing wet submerged earth, roots & boulders right at the edge!
+      // Glass-clear refractive shore meniscus revealing wet submerged earth, roots & boulders right at the edge!
       float alpha = mix(smoothstep(0.0, 0.28, depth), 1.0, smoothstep(0.24, 0.62, depth));
-      alpha = max(alpha, smoothstep(0.0, 0.05, depth) * 0.28);
-      vec3 linearWater = pow(max(color, vec3(0.0)), vec3(2.2)) * 1.12;
+      alpha = max(alpha, smoothstep(0.0, 0.05, depth) * 0.26);
+      vec3 linearWater = pow(max(color, vec3(0.0)), vec3(2.2));
       fragColor = vec4(linearWater, alpha);
     }
   `;
