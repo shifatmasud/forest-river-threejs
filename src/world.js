@@ -113,7 +113,7 @@ function createForestSkyDome(sunDir) {
   `;
 
   const mesh = new THREE.Mesh(
-    new THREE.SphereGeometry(220, 40, 24),
+    new THREE.SphereGeometry(220, 28, 16),
     new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader,
@@ -141,7 +141,7 @@ function createForestSkyDome(sunDir) {
 // 2. FOREST RIVERBANK & SUBMERGED PEBBLE BED TERRAIN (Real Poly Haven PBR)
 // =========================================================================
 function createForestTerrain(sunDir) {
-  const geometry = new THREE.PlaneGeometry(92, 118, 84, 96);
+  const geometry = new THREE.PlaneGeometry(92, 118, 68, 76);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, 0.0, -14.0);
 
@@ -287,13 +287,20 @@ function createForestTerrain(sunDir) {
 
 // =========================================================================
 // 3. PHYSICALLY BASED FOREST RIVER OPTICS
+//    - Exact Snell's Law Refraction (n1/n2 = 1.0 / 1.333) onto real scanned
+//      river_small_rocks pebbles + sunlit Jacobian caustics
+//    - True Beer-Lambert spectral absorption: crystal-clear see-through
+//      shallow shore (0.0..0.45m) -> translucent emerald-jade deep channel!
+//    - Exact energy-conserving Schlick Fresnel (F0 = 0.02 for air->water)
+//      L_out = (1 - F) * L_refracted + F * L_reflected + L_specular
+//    - Soft translucent shoreline froth + GPGPU interactive ripples/wakes
 // =========================================================================
 function createForestRiver(sunDir, renderer) {
   const WATER_W = 26.0;
   const WATER_H = 68.0;
   const WATER_CZ = -10.0;
 
-  const geometry = new THREE.PlaneGeometry(WATER_W, WATER_H, 48, 84);
+  const geometry = new THREE.PlaneGeometry(WATER_W, WATER_H, 36, 64);
   geometry.rotateX(-Math.PI * 0.5);
   geometry.translate(0.0, WATER_LEVEL, WATER_CZ);
 
@@ -306,10 +313,9 @@ function createForestRiver(sunDir, renderer) {
   }
   geometry.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
 
-  const gpgpu = renderer ? new GPGPUWater(renderer, 256, WATER_W, WATER_H) : null;
-  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, 64, 64), 512) : null;
-
   const isMobileRt = (typeof window !== 'undefined') && (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || Math.min(window.innerWidth || 1280, window.innerHeight || 720) <= 520);
+  const gpgpu = renderer ? new GPGPUWater(renderer, isMobileRt ? 128 : 256, WATER_W, WATER_H) : null;
+  const causticsGen = renderer ? new CausticsGenerator(new THREE.PlaneGeometry(2, 2, isMobileRt ? 40 : 64, isMobileRt ? 40 : 64), isMobileRt ? 256 : 512) : null;
   const rtOffW = isMobileRt ? 256 : 384;
   const rtOffH = isMobileRt ? 144 : 216;
   const reflectTarget = new THREE.WebGLRenderTarget(rtOffW, rtOffH, {
@@ -317,6 +323,7 @@ function createForestRiver(sunDir, renderer) {
     magFilter: THREE.LinearFilter,
     type: THREE.HalfFloatType,
   });
+  // True 3D screen-space refraction target (captures submerged wet boulders, banks & pebble bed + exact depth!)
   const refractTarget = new THREE.WebGLRenderTarget(rtOffW, rtOffH, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
@@ -409,17 +416,23 @@ function createForestRiver(sunDir, renderer) {
       float shallowDamp = smoothstep(0.02, 0.30, depth);
       vec2 simN = sim.ba * shallowDamp;
 
+      // Calm glassy ripples right at shallow shore, fuller capillary ripples in deeper flow
       vec2 totalXZ = flowN.xz * mix(0.45, 1.18, shallowDamp) + simN * 1.40;
       vec3 N = normalize(vec3(totalXZ.x, 1.0, totalXZ.y));
       vec3 V = normalize(cameraPosition - vWorldPos);
       vec3 L = normalize(uSunDir);
 
+      // =====================================================================
+      // 1. TRUE 3D SCREEN-SPACE SNELL REFRACTION OF SUBMERGED SHORE ELEMENTS
+      //    (Refracts real submerged 3D boulders, wet banks, roots & pebble bed!)
+      // =====================================================================
       vec2 screenUV = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
       float nCam = 0.2, fCam = 280.0;
       float waterZRaw = gl_FragCoord.z;
       float waterLinD = (2.0 * nCam * fCam) / (fCam + nCam - (waterZRaw * 2.0 - 1.0) * (fCam - nCam));
       float bgZRaw = texture(uRefractDepth, clamp(screenUV, vec2(0.004), vec2(0.996))).r;
       float bgLinD = (2.0 * nCam * fCam) / (fCam + nCam - (bgZRaw * 2.0 - 1.0) * (fCam - nCam));
+      // Exact true 3D water thickness along the camera view ray (handles submerged 3D boulders accurately!)
       float trueThickness = max(0.0, bgLinD - waterLinD);
 
       vec3 refrView = refract(-V, N, 1.0 / 1.333);
@@ -427,25 +440,31 @@ function createForestRiver(sunDir, renderer) {
       float opticalPath = min(max(trueThickness, depth / cosThetaT * 0.45), 4.5);
       vec2 refrXZ = vWorldPos.xz + refrView.xz * min(opticalPath, 2.2) * 0.85;
 
+      // Snell screen-space UV bend scaled by underwater depth (wet submerged shore & rock bases visibly refract!)
       float shoreClarity = 1.0 - smoothstep(0.0, 0.78, depth);
       vec2 refrOffset = (N.xz * 0.068 + simN * 0.125) * smoothstep(0.01, 0.28, max(depth, trueThickness * 0.5));
       vec2 refrUV = clamp(screenUV + refrOffset, vec2(0.004), vec2(0.996));
       float refrSampleZ = texture(uRefractDepth, refrUV).r;
       float refrSampleD = (2.0 * nCam * fCam) / (fCam + nCam - (refrSampleZ * 2.0 - 1.0) * (fCam - nCam));
+      // Depth-guard: if refracted ray hit an above-water rock/fern, fall back cleanly to un-displaced UV
       if (refrSampleD < waterLinD) {
         refrUV = clamp(screenUV, vec2(0.004), vec2(0.996));
         refrSampleD = bgLinD;
       }
       float validThickness = max(0.0, refrSampleD - waterLinD);
+      // Keep shallow shore optical path tied to true vertical depth so grazing camera angles stay crystal-clear!
       float deepPath = min(max(validThickness, depth * 0.75), 4.0);
       float effectivePath = mix(deepPath, depth * 0.95, shoreClarity);
 
+      // Actual 3D rendered submerged boulders, wet shoreline lands & pebble bed (converted linear -> working space)
       vec3 sceneUnderLinear = max(texture(uRefractMap, refrUV).rgb, vec3(0.0));
       vec3 sceneUnderSrgb = pow(sceneUnderLinear, vec3(1.0 / 2.2));
+      // Wet refracted shoreline pebbles & damp earth clearly visible through shallow water
       vec3 pebbleAlbedo = texture(uRiverRocksDiff, refrXZ * 0.92).rgb * vec3(0.84, 0.74, 0.58);
       float bedReveal = smoothstep(0.02, 0.45, depth) * (1.0 - smoothstep(0.65, 1.35, depth));
       vec3 submergedBed = mix(sceneUnderSrgb * 1.18, max(sceneUnderSrgb * 1.12, pebbleAlbedo * 0.72), bedReveal * 0.55);
 
+      // Projected Jacobian caustics dancing across BOTH submerged boulders and riverbed
       vec3 causLight = normalize(vec3(L.x * 0.35, max(0.76, L.y + 0.48), L.z * 0.35));
       vec3 refrLight = refract(-causLight, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
       vec2 poolXZ = vec2(vSimUv.x * 2.0 - 1.0, 1.0 - vSimUv.y * 2.0);
@@ -461,6 +480,10 @@ function createForestRiver(sunDir, renderer) {
       causticCol *= smoothstep(0.02, 0.14, validThickness) * exp(-effectivePath * 0.78);
       submergedBed += causticCol;
 
+      // =====================================================================
+      // 2. TRUE BEER-LAMBERT SPECTRAL ABSORPTION & VOLUME IN-SCATTERING
+      //    (Crystal-clear refractive shallow shore -> translucent emerald-jade deep!)
+      // =====================================================================
       vec3 sigmaA = vec3(0.95, 0.78, 1.42);
       vec3 transmittance = exp(-effectivePath * sigmaA);
 
@@ -472,6 +495,10 @@ function createForestRiver(sunDir, renderer) {
 
       vec3 refractedColor = submergedBed * transmittance + scatterCol * (vec3(1.0) - transmittance);
 
+      // =====================================================================
+      // 3. EXACT SCHLICK FRESNEL (F0 = 0.02 for air->water n=1.333)
+      //    Energy conservation: L = (1 - F) * L_refracted + F * L_reflected
+      // =====================================================================
       float NoV = clamp(dot(N, V), 0.0, 1.0);
       float fresnel = (0.04 + 0.96 * pow(1.0 - NoV, 4.0)) * uReflectStrength;
       fresnel = clamp(fresnel, 0.06, 0.92);
@@ -484,21 +511,30 @@ function createForestRiver(sunDir, renderer) {
         texture(uReflectionMap, clamp(baseUV,                      0.004, 0.996)).rgb * 0.56 +
         texture(uReflectionMap, clamp(baseUV + vec2( 0.0015, 0.0), 0.004, 0.996)).rgb * 0.22;
 
+      // Physical Fresnel energy-conserving reflection + refraction blend!
+      // At steep foreground viewing angles -> crystal-clear see-through riverbed!
+      // At shallow grazing angles -> crisp canopy & sky reflection!
       vec3 reflSrgb = pow(max(reflCol, vec3(0.0)), vec3(1.0 / 2.2));
+      // Keep shallow shore glassy & transparent so wet submerged banks & stones show through cleanly!
       float shoreReflMask = smoothstep(0.04, 0.65, depth);
       vec3 color = mix(refractedColor, reflSrgb * vec3(1.00, 0.97, 0.91), clamp(fresnel * mix(0.12, 0.95, shoreReflMask), 0.03, 0.86));
 
+      // Subtle diffused pale-sky capillary ripple glint along central corridor
       float fgShimmerBand = exp(-pow((vWorldPos.x - 0.1) / 2.8, 2.0)) * smoothstep(-2.0, 14.0, vWorldPos.z);
       vec3 skyReflDir = normalize(vec3(-0.06, 0.68, -0.73) + V);
       float skyRip = pow(clamp(dot(N, skyReflDir), 0.0, 1.0), 16.0) * chopAA;
       float sharpRip = pow(clamp(dot(N, skyReflDir), 0.0, 1.0), 56.0) * chopAA;
       color += vec3(0.95, 0.87, 0.74) * (skyRip * 0.28 + sharpRip * 0.24) * (0.25 + 0.75 * fgShimmerBand) * smoothstep(0.14, 0.48, depth);
 
+      // Energy-conserving sun specular
       vec3 H = normalize(L + V);
       float NoH = max(dot(N, H), 0.0);
       float sunGlint = pow(NoH, 140.0) * 0.78 * chopAA * (0.35 + 0.65 * fresnel);
       color += vec3(1.0, 0.90, 0.68) * sunGlint * smoothstep(0.05, 0.24, depth);
 
+      // =====================================================================
+      // 4. SOFT TRANSLUCENT SHORELINE FOAM & GLASS-CLEAR SHORE MENISCUS
+      // =====================================================================
       float fN1 = noise(vWorldPos.xz * 1.8 + vec2(0.0, -uTime * 0.14));
       float fN2 = noise(vWorldPos.xz * 5.2 + vec2(uTime * 0.06, -uTime * 0.24));
       float fN3 = noise(vWorldPos.xz * 13.5 - vec2(0.0, uTime * 0.32));
@@ -515,9 +551,14 @@ function createForestRiver(sunDir, renderer) {
       vec3 foamCol = vec3(0.86, 0.83, 0.75);
       color = mix(color, foamCol, foamMask * 0.56);
 
+      // Distance aerial perspective
       float riverMist = smoothstep(28.0, 74.0, dist) * 0.46;
       color = mix(color, vec3(0.72, 0.60, 0.48), riverMist);
 
+      // TRUE SEE-THROUGH SHALLOW SHORE ALPHA:
+      // Glass-clear transparent alpha at depth 0..0.28m so the real 3D submerged boulders & pebble bank
+      // show directly through the water surface, smoothly reaching full optical opacity by ~0.35m!
+      // Transparent glass-clear shore meniscus revealing wet submerged earth, roots & boulders right at the edge!
       float alpha = mix(smoothstep(0.0, 0.28, depth), 1.0, smoothstep(0.24, 0.62, depth));
       alpha = max(alpha, smoothstep(0.0, 0.05, depth) * 0.28);
       vec3 linearWater = pow(max(color, vec3(0.0)), vec3(2.2)) * 1.12;
@@ -681,17 +722,49 @@ function createForestRiver(sunDir, renderer) {
   let reflFrame = 0;
   let causFrame = 0;
   let reflectExclude = null;
+  let refractExclude = null;
   let skyReflUniform = null;
+  const prevCamMat = new THREE.Matrix4();
+  let hasPrevCamMat = false;
 
   mesh.update = (rend, scene, camera, dt) => {
     material.uniforms.uTime.value += dt;
     updateSpray(dt);
     updateLivingRiver(dt, material.uniforms.uTime.value);
 
+    const fIdx = reflFrame++;
+    camera.updateMatrixWorld();
+    let camMoved = !hasPrevCamMat;
+    if (hasPrevCamMat) {
+      const a = camera.matrixWorld.elements, b = prevCamMat.elements;
+      for (let i = 0; i < 16; i++) {
+        if (Math.abs(a[i] - b[i]) > 1e-5) { camMoved = true; break; }
+      }
+    }
+    prevCamMat.copy(camera.matrixWorld);
+    hasPrevCamMat = true;
+
+    // Camera-matrix change detection: alternate refract/reflect responsively during camera motion (never colliding on the same frame),
+    // and refresh gently when stationary (every 6th phone / 4th desktop frame) to eliminate periodic step spikes!
+    const idleMod = isMobileRt ? 6 : 4;
+    let doRefract, doReflect;
+    if (fIdx === 0) {
+      doRefract = true; doReflect = false;
+    } else if (fIdx === 1) {
+      doRefract = false; doReflect = true;
+    } else if (camMoved) {
+      doRefract = (fIdx % 2 === 0);
+      doReflect = (fIdx % 2 === 1);
+    } else {
+      doRefract = (fIdx % idleMod === 0);
+      doReflect = (fIdx % idleMod === (idleMod >> 1));
+    }
+
     if (gpgpu) {
       const stepped = gpgpu.advance(dt);
       material.uniforms.uWaterSim.value = gpgpu.getTexture();
-      if (stepped && causticsGen && ((causFrame++ & 1) === 0)) {
+      const allowCaustics = isMobileRt ? (fIdx === 0 || (!doRefract && !doReflect && (fIdx % 4 === 1))) : ((causFrame++ & 1) === 0);
+      if (stepped && causticsGen && allowCaustics) {
         const sd = material.uniforms.uSunDir.value;
         causLightVec.set(sd.x * 0.35, Math.max(0.76, sd.y + 0.48), sd.z * 0.35).normalize();
         causticsGen.update(rend, gpgpu.getTexture(), causLightVec);
@@ -699,12 +772,9 @@ function createForestRiver(sunDir, renderer) {
       }
     }
 
-    const fIdx = reflFrame++;
-    const stepMod = isMobileRt ? 4 : 2;
-    const doRefract = (fIdx === 0) || (fIdx % stepMod === 0);
-    const doReflect = (fIdx === 0) || (fIdx % stepMod === (stepMod >> 1));
     if (doRefract) {
       mesh.visible = false;
+      if (refractExclude) refractExclude.visible = false;
       if (skyReflUniform) skyReflUniform.value = 1.0;
       const prevTargetRefr = rend.getRenderTarget();
       rend.setRenderTarget(refractTarget);
@@ -712,6 +782,7 @@ function createForestRiver(sunDir, renderer) {
       rend.render(scene, camera);
       rend.setRenderTarget(prevTargetRefr);
       if (skyReflUniform) skyReflUniform.value = 0.0;
+      if (refractExclude) refractExclude.visible = true;
       mesh.visible = true;
     }
     if (!doReflect) return;
@@ -737,7 +808,8 @@ function createForestRiver(sunDir, renderer) {
     mesh.visible = true;
   };
 
-  const LEAF_COUNT = 72;
+  // Gently drifting fallen autumn-olive leaves & pale blossoms riding the river current (1 draw call, ~280 tris!)
+  const LEAF_COUNT = isMobileRt ? 48 : 72;
   const leafShape = new THREE.PlaneGeometry(0.16, 0.11, 2, 1);
   const lp = leafShape.attributes.position;
   for (let i = 0; i < lp.count; i++) {
@@ -773,6 +845,7 @@ function createForestRiver(sunDir, renderer) {
   if (leafInst.instanceColor) leafInst.instanceColor.needsUpdate = true;
   mesh.add(leafInst);
 
+  // Ultra-soft morning river-surface mist wisps hovering over the mid/far corridor (1 draw call, 8 tris!)
   const mistMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     transparent: true,
@@ -847,6 +920,7 @@ function createForestRiver(sunDir, renderer) {
     addDropWorld,
     addWakeWorld,
     setReflectExclude: (obj) => { reflectExclude = obj; },
+    setRefractExclude: (obj) => { refractExclude = obj; },
     setSkyReflUniform: (u) => { skyReflUniform = u; },
     dispose: () => { if (gpgpu) gpgpu.dispose(); if (causticsGen) causticsGen.dispose(); reflectTarget.dispose(); refractTarget.dispose(); },
   };

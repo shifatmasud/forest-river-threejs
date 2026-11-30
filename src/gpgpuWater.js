@@ -360,9 +360,9 @@ export class GPGPUWater {
     if (this._energy <= 0.002) return false;
     this._energy = Math.max(0.0, this._energy - dt * 0.28);
     const FIXED_DT = 1.0 / 60.0;
-    this._accum = Math.min(this._accum + dt, FIXED_DT * 3.0);
+    this._accum = Math.min(this._accum + dt, FIXED_DT * 1.5);
     let stepped = false;
-    while (this._accum >= FIXED_DT) {
+    if (this._accum >= FIXED_DT) {
       this.step();
       this._accum -= FIXED_DT;
       stepped = true;

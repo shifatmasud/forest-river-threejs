@@ -161,7 +161,7 @@ function initForestRiverScene() {
 
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
   const isMobileDev = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || Math.min(window.innerWidth || 1280, window.innerHeight || 720) <= 520;
-  const getDpr = () => Math.min(window.devicePixelRatio || 1, isMobileDev ? 1.0 : 1.2);
+  const getDpr = () => Math.min(window.devicePixelRatio || 1, isMobileDev ? 0.84 : 1.2);
   let curDpr = getDpr();
   renderer.setPixelRatio(curDpr);
   renderer.setSize(width, height);
@@ -175,6 +175,7 @@ function initForestRiverScene() {
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
+  // Translucent warm golden-hour forest haze (farther start/end so distant tree silhouettes read clearly)
   scene.fog = new THREE.Fog('#b8946e', 34, 118);
 
   const camera = new THREE.PerspectiveCamera(46, width / height, 0.2, 280);
@@ -191,13 +192,15 @@ function initForestRiverScene() {
   controls.maxDistance = 42;
   controls.update();
 
+  // Warm morning sky + mossy forest bounce hemisphere light (lifts right-bank trunk shadows cleanly)
   scene.add(new THREE.HemisphereLight('#f0dcc4', '#2a3c1c', 1.12));
 
+  // Warm golden-hour directional sun slanting diagonally from upper-left
   const sunLight = new THREE.DirectionalLight('#ffce7c', 4.85);
   sunLight.position.copy(SUN_DIRECTION).multiplyScalar(62);
   sunLight.target.position.set(1.0, 0.0, 2.0);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(1024, 1024);
+  sunLight.shadow.mapSize.set(isMobileDev ? 768 : 1024, isMobileDev ? 768 : 1024);
   sunLight.shadow.radius = 2.8;
   sunLight.shadow.bias = -0.0004;
   sunLight.shadow.normalBias = 0.035;
@@ -205,10 +208,12 @@ function initForestRiverScene() {
   scene.add(sunLight);
   scene.add(sunLight.target);
 
+  // Warm sunlit canopy bounce fill from left-front so right-bank trunks & ferns show rich warm detail
   const warmBounce = new THREE.DirectionalLight('#e8b878', 0.92);
   warmBounce.position.set(-16, 8, 18);
   scene.add(warmBounce);
 
+  // Subtle emerald river fill bouncing upward onto undersides
   const riverBounce = new THREE.DirectionalLight('#6ebfa8', 0.48);
   riverBounce.position.set(4, -5, 12);
   scene.add(riverBounce);
@@ -223,10 +228,13 @@ function initForestRiverScene() {
   const water = createForestRiver(SUN_DIRECTION, renderer);
   const understory = createRiverUnderstory(SUN_DIRECTION, canopy.windUniforms);
   scene.add(understory.group);
+  // Reflect EVERYTHING in the river: ferns, mossy boulders, wildflowers, trunks, canopy & sky!
   water.setReflectExclude(null);
+  if (water.setRefractExclude) water.setRefractExclude(canopy.group);
   water.setSkyReflUniform(sky.material.uniforms.uFastRefl);
   renderer.shadowMap.needsUpdate = true;
 
+  // Floating sunlit golden forest pollen / mist motes
   const moteCount = 220;
   const motePos = new Float32Array(moteCount * 3);
   const moteSeed = new Float32Array(moteCount);
@@ -276,6 +284,7 @@ function initForestRiverScene() {
   });
   scene.add(new THREE.Points(moteGeo, moteMat));
 
+  // Refined Depth SSAO (zero trunk edge halos!) + Soft Sky-Masked Godrays + Bloom + Disciplined ACES
   const rtW = Math.max(1, Math.round(width * curDpr)), rtH = Math.max(1, Math.round(height * curDpr));
   const postRT = new THREE.WebGLRenderTarget(rtW, rtH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType });
   postRT.depthTexture = new THREE.DepthTexture(rtW, rtH);
@@ -316,6 +325,7 @@ function initForestRiverScene() {
 
         float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
 
+        // Gentle contact-only SSAO with strict depth-diff ceiling so tree trunk silhouettes never get dark outlines
         if (centerDepth < 55.0) {
           float occ = 0.0;
           float aoRad = clamp(0.011 * (10.0 / max(centerDepth, 3.0)), 0.003, 0.014);
@@ -332,6 +342,7 @@ function initForestRiverScene() {
           baseCol *= mix(vec3(0.76, 0.78, 0.72), vec3(1.0), ssao);
         }
 
+        // Soft warm sky-masked godrays radiating diagonally from upper-left canopy
         vec2 sunPos = uSunScreenPos;
         vec2 deltaUv = (vUv - sunPos) * (0.90 / 10.0);
         vec2 sampleUv = vUv - deltaUv * (ign * 0.85);
@@ -355,6 +366,7 @@ function initForestRiverScene() {
         vec3 col = baseCol + godrays * vec3(1.00, 0.78, 0.44) * uGodrayWeight * radialFalloff;
         col += vec3(1.00, 0.80, 0.48) * exp(-sunDist * 4.5) * 0.06;
 
+        // Subtle 4-tap golden canopy bloom
         vec2 off = uTexelSize * 4.0;
         vec3 bloom = vec3(0.0);
         vec2 taps[4] = vec2[4](vec2(0.85, 0.85), vec2(-0.85, 0.85), vec2(0.85, -0.85), vec2(-0.85, -0.85));
@@ -365,6 +377,7 @@ function initForestRiverScene() {
         }
         col += (bloom * 0.25) * vec3(1.0, 0.86, 0.64) * uBloomWeight;
 
+        // Disciplined ACES Filmic tone mapping + warm amber-gold highlights & lifted mossy shadows
         col *= 1.0 - dot(vUv - 0.5, vUv - 0.5) * 0.22;
         col *= 1.28;
         const mat3 acesM1 = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
@@ -373,12 +386,18 @@ function initForestRiverScene() {
         col = clamp(acesM2 * ((av * (av + 0.0245786) - 0.000090537) / (av * (0.983729 * av + 0.4329510) + 0.238081)), 0.0, 1.0);
         col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
 
+        // Unified Cinematic 3-Way Color Grading (Lift / Gamma / Gain + Golden-Hour Harmony)
+        // Ties sky, godrays, bark, canopy, ferns, mossy boulders & emerald river into ONE cohesive film look
         float luma = dot(col, vec3(0.299, 0.587, 0.114));
+        // 1. Lift: velvety warm forest-olive shadow floor (prevents crushed blacks & unifies darks)
         col = mix(col + vec3(0.018, 0.022, 0.014), col, smoothstep(0.0, 0.34, luma));
+        // 2. Gamma: cohesive warm organic midtone balance (pulls cool greens & cyan toward lush filmic tones)
         col = pow(max(col, vec3(0.0001)), vec3(0.965, 0.995, 1.055));
+        // 3. Gain: luminous golden-peach highlight harmony across sky, sunbeams, canopy rims & water reflections
         vec3 shadowTone = vec3(0.94, 0.97, 0.93);
         vec3 hiTone     = vec3(1.06, 0.99, 0.89);
         col *= mix(shadowTone, hiTone, smoothstep(0.22, 0.85, luma));
+        // 4. Unified filmic saturation & soft S-curve contrast
         float l2 = dot(col, vec3(0.299, 0.587, 0.114));
         col = mix(vec3(l2), col, 0.91);
         col = mix(col, col * col * (3.0 - 2.0 * col), 0.18);
@@ -488,6 +507,7 @@ function initForestRiverScene() {
   window.addEventListener('pointercancel', () => { isDraggingOrbit = false; lastHitX = 999; lastHitZ = 999; }, { passive: true });
   domEl.addEventListener('pointermove', (e) => { handleWakeTrail(e.clientX, e.clientY, e.pointerType === 'touch'); }, { passive: true });
 
+  // Build Lean Zero-Dependency Glassmorphic HUD
   const hudPill = document.createElement('button');
   hudPill.className = 'hud-pill';
   hudPill.type = 'button';
@@ -577,25 +597,21 @@ function initForestRiverScene() {
     renderer.shadowMap.needsUpdate = true;
   });
 
+  let cameraGoalRef = null;
+  controls.addEventListener('start', () => { cameraGoalRef = null; });
   panel.querySelectorAll('.preset-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const key = btn.getAttribute('data-preset');
       const preset = CAMERA_PRESETS[key];
       if (!preset) return;
       panel.querySelectorAll('.preset-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      cancelAnimationFrame(camAnimId);
-      const startPos = camera.position.clone(), endPos = new THREE.Vector3(...preset.pos);
-      const startTgt = controls.target.clone(), endTgt = new THREE.Vector3(...preset.target);
-      let t = 0;
-      const stepCam = () => {
-        t = Math.min(1, t + 0.05);
-        const ease = 1 - Math.pow(1 - t, 3);
-        camera.position.lerpVectors(startPos, endPos, ease);
-        controls.target.lerpVectors(startTgt, endTgt, ease);
-        controls.update();
-        if (t < 1) camAnimId = requestAnimationFrame(stepCam);
+      cameraGoalRef = {
+        startPos: camera.position.clone(),
+        endPos: new THREE.Vector3(...preset.pos),
+        startTgt: controls.target.clone(),
+        endTgt: new THREE.Vector3(...preset.target),
+        t: 0,
       };
-      camAnimId = requestAnimationFrame(stepCam);
     });
   });
 
@@ -636,7 +652,8 @@ function initForestRiverScene() {
 
   scene.add(water.mesh);
 
-  let lastTime = performance.now(), smoothDt = 0.016, dprCooldown = 0, dprScale = 1.0;
+  let lastTime = performance.now();
+  let lastResizeW = width, lastResizeH = height;
   const animate = (now) => {
     requestAnimationFrame(animate);
     const dt = Math.min((now - lastTime) * 0.001, 0.05);
@@ -644,46 +661,30 @@ function initForestRiverScene() {
     waterElapsed += dt;
     scrubWindBoost = Math.max(0, scrubWindBoost - dt * 0.18);
     canopy.windUniforms.uWindAmp.value = Math.min(0.45, windAmp + scrubWindBoost);
-    curParallaxX += (targetParallaxX - curParallaxX) * Math.min(1, dt * 4.0);
-    curParallaxY += (targetParallaxY - curParallaxY) * Math.min(1, dt * 4.0);
+    if (cameraGoalRef) {
+      cameraGoalRef.t = Math.min(1, cameraGoalRef.t + dt * 2.4);
+      const ease = 1 - Math.pow(1 - cameraGoalRef.t, 3);
+      camera.position.lerpVectors(cameraGoalRef.startPos, cameraGoalRef.endPos, ease);
+      controls.target.lerpVectors(cameraGoalRef.startTgt, cameraGoalRef.endTgt, ease);
+      if (cameraGoalRef.t >= 1) cameraGoalRef = null;
+    }
     sky.update(dt);
-    canopy.update(now * 0.001);
+    canopy.update(waterElapsed);
     controls.update();
-    if (!isDraggingOrbit && (Math.abs(curParallaxX) > 0.0005 || Math.abs(curParallaxY) > 0.0005)) {
-      camera.position.x += curParallaxX * 0.015;
-      camera.position.y += curParallaxY * 0.012;
-    }
     water.mesh.update(renderer, scene, camera, dt);
-    moteMat.uniforms.uTime.value = now * 0.001;
+    moteMat.uniforms.uTime.value = waterElapsed;
     renderWithPostFX();
-
-    smoothDt = smoothDt * 0.92 + dt * 0.08;
-    dprCooldown = Math.max(0, dprCooldown - dt);
-    if (dprCooldown <= 0 && waterElapsed > 2.5) {
-      const baseDpr = getDpr();
-      let nextScale = dprScale;
-      if (smoothDt > 0.032 && dprScale > 0.78) nextScale = Math.max(0.78, dprScale - 0.12);
-      else if (smoothDt < 0.019 && dprScale < 1.0) nextScale = Math.min(1.0, dprScale + 0.08);
-      if (Math.abs(nextScale - dprScale) > 0.01) {
-        dprScale = nextScale;
-        curDpr = baseDpr * dprScale;
-        const cw = container.clientWidth || window.innerWidth, ch = container.clientHeight || window.innerHeight;
-        renderer.setPixelRatio(curDpr);
-        renderer.setSize(cw, ch, false);
-        const nW = Math.max(1, Math.round(cw * curDpr)), nH = Math.max(1, Math.round(ch * curDpr));
-        postRT.setSize(nW, nH);
-        postMat.uniforms.uTexelSize.value.set(1.0 / nW, 1.0 / nH);
-        dprCooldown = 1.8;
-      }
-    }
   };
   requestAnimationFrame(animate);
 
   window.addEventListener('resize', () => {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
+    if (w === lastResizeW && h === lastResizeH) return;
+    lastResizeW = w;
+    lastResizeH = h;
     camera.aspect = w / h; camera.updateProjectionMatrix();
-    curDpr = getDpr() * dprScale;
+    curDpr = getDpr();
     renderer.setPixelRatio(curDpr);
     renderer.setSize(w, h);
     const nW = Math.max(1, Math.round(w * curDpr)), nH = Math.max(1, Math.round(h * curDpr));
