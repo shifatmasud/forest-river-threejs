@@ -61,11 +61,12 @@ function createBotanicalCanopyTexture() {
       const cy = sy + Math.sin(la) * lr;
       if (Math.hypot(cx - size * 0.5, cy - size * 0.5) > 236) continue;
 
-      const leafLen = 9.5 + rng() * 11.5;
+      const outT = Math.min(1.0, Math.hypot(cx - size * 0.5, cy - size * 0.5) / 228);
+      // Taper outer rim leaves smaller & airier so billboard silhouettes melt organically into neighbors
+      const rimScale = 1.0 - Math.pow(outT, 2.2) * 0.42;
+      const leafLen = (9.5 + rng() * 11.5) * rimScale;
       const leafWid = leafLen * (0.44 + rng() * 0.16);
       const rot = la + (rng() - 0.5) * 0.9;
-
-      const outT = Math.min(1.0, Math.hypot(cx - size * 0.5, cy - size * 0.5) / 220);
       const R = Math.round(24 + outT * 62 + (rng() - 0.5) * 18);
       const G = Math.round(42 + outT * 64 + (rng() - 0.5) * 18);
       const B = Math.round(14 + outT * 18 + (rng() - 0.5) * 10);
@@ -118,17 +119,24 @@ function createBotanicalCanopyTexture() {
   // so Canvas2D premultiplication never zeroes RGB and mipmapping never produces alpha halos during camera motion
   const imgData = ctx.getImageData(0, 0, size, size);
   const d = imgData.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const a = d[i + 3];
-    if (a === 0) {
-      d[i] = 40;
-      d[i + 1] = 62;
-      d[i + 2] = 24;
-    } else if (a < 180) {
-      const k = a / 180;
-      d[i] = Math.round(40 + (d[i] - 40) * k);
-      d[i + 1] = Math.round(62 + (d[i + 1] - 62) * k);
-      d[i + 2] = Math.round(24 + (d[i + 2] - 24) * k);
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      const i = (py * size + px) * 4;
+      const rNorm = Math.hypot(px - size * 0.5, py - size * 0.5) / (size * 0.5);
+      // Smooth radial feather on outer 20% so individual billboard boundaries disappear when overlapping
+      const radMask = rNorm < 0.78 ? 1.0 : Math.max(0.0, 1.0 - (rNorm - 0.78) / 0.22);
+      const a = Math.round(d[i + 3] * (0.28 + 0.72 * radMask));
+      d[i + 3] = a;
+      if (a === 0) {
+        d[i] = 40;
+        d[i + 1] = 62;
+        d[i + 2] = 24;
+      } else if (a < 180) {
+        const k = a / 180;
+        d[i] = Math.round(40 + (d[i] - 40) * k);
+        d[i + 1] = Math.round(62 + (d[i + 1] - 62) * k);
+        d[i + 2] = Math.round(24 + (d[i + 2] - 24) * k);
+      }
     }
   }
   const tex = new THREE.DataTexture(d, size, size, THREE.RGBAFormat);
@@ -604,12 +612,12 @@ export function createForestCanopy(sunDir) {
     map: leafTex,
     normalMap: REAL_SCANS.realLeavesNor,
     normalScale: new THREE.Vector2(0.85, 0.85),
-    alphaTest: 0.40,
+    alphaTest: 0.12,
     roughness: 0.52,
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
-  canopyMat.customProgramCacheKey = () => 'forest-canopy-camface-v9';
+  canopyMat.customProgramCacheKey = () => 'forest-canopy-blended-v10';
   canopyMat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: sunDir.clone() };
     shader.uniforms.uTime = windUniforms.uTime;
@@ -641,8 +649,10 @@ export function createForestCanopy(sunDir) {
         #endif
         vec4 worldCenter = modelMatrix * mvPosition;
         mvPosition = viewMatrix * worldCenter;
-        // Expand quad strictly in camera view-plane so EVERY alpha-cut canopy/bush plane faces the camera 100% of the time!
+        // Expand quad strictly in camera view-plane + subtle spherical Z-bulge so billboards intersect trunks, ground & neighbors smoothly!
         mvPosition.xy += vec2(aCorner.x * instScX, aCorner.y * instScY);
+        float bulge = max(0.0, 1.0 - dot(aCorner, aCorner) * 0.95);
+        mvPosition.z += bulge * 0.34 * instScX;
         gl_Position = projectionMatrix * mvPosition;
       `)
       .replace('#include <worldpos_vertex>', /* glsl */ `
@@ -672,35 +682,38 @@ export function createForestCanopy(sunDir) {
           vec2 mDx = dFdx( vMapUv * 512.0 );
           vec2 mDy = dFdy( vMapUv * 512.0 );
           float mipLevel = max( 0.0, 0.5 * log2( max( dot( mDx, mDx ), dot( mDy, mDy ) ) ) );
-          sampledDiffuseColor.a = clamp( sampledDiffuseColor.a * ( 1.0 + mipLevel * 0.14 ), 0.0, 1.0 );
-          // Near-camera IGN dithered dissolve so overhanging leaves never pop or clip into a moving camera
+          float softA = clamp( sampledDiffuseColor.a * ( 1.0 + mipLevel * 0.16 ), 0.0, 1.0 );
+          // Interleaved Gradient Noise (IGN) stochastic soft-edge feathering + near-camera dissolve
+          // Eliminates sharp pixelated cutout borders so overlapping canopy & bush billboards blend softly!
+          float ignLeaf = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
           float camDistLeaf = length( cameraPosition - vCanWorldPos );
           float nearDissolve = smoothstep( 0.85, 2.35, camDistLeaf );
-          if ( nearDissolve < 0.999 ) {
-            float ignLeaf = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
-            if ( nearDissolve < ignLeaf ) discard;
-          }
+          float edgeCoverage = smoothstep( 0.12, 0.74, softA ) * nearDissolve;
+          if ( edgeCoverage < ignLeaf * 0.82 + 0.10 ) discard;
+          sampledDiffuseColor.a = 1.0;
           diffuseColor *= sampledDiffuseColor;
         #endif
       `)
       .replace('#include <emissivemap_fragment>', /* glsl */ `
         #include <emissivemap_fragment>
-        vec3 photoMicro = texture2D(uRealLeavesDiff, vCanWorldPos.xz * 0.95 + vCanWorldPos.y * 0.45).rgb;
+        vec3 photoMicro = texture2D(uRealLeavesDiff, vCanWorldPos.xz * 0.85 + vCanWorldPos.y * 0.42).rgb;
         float photoLuma = dot(photoMicro, vec3(0.299, 0.587, 0.114));
-        diffuseColor.rgb *= mix(0.76, 1.24, clamp(photoLuma * 1.45, 0.0, 1.0));
+        diffuseColor.rgb *= mix(0.84, 1.18, clamp(photoLuma * 1.40, 0.0, 1.0));
 
         vec3 cV = normalize(cameraPosition - vCanWorldPos);
         vec3 cN = normalize(vCanWorldNorm);
-        float radAO = mix(0.48, 1.08, smoothstep(0.15, 1.15, length(vCanLocalPos)));
-        float topAO = mix(0.54, 1.14, smoothstep(-0.75, 0.85, vCanLocalPos.y));
-        float ao = radAO * topAO;
+        // Continuous world-space volumetric foliage light/AO field melts adjacent billboards into ONE cohesive bush/canopy mass!
+        float worldWave = 0.5 + 0.5 * sin(vCanWorldPos.x * 0.52 + vCanWorldPos.z * 0.38) * cos(vCanWorldPos.y * 0.48 - vCanWorldPos.x * 0.25);
+        float worldHeightAO = smoothstep(0.2, 4.8, vCanWorldPos.y);
+        float localSoftAO = mix(0.82, 1.06, smoothstep(-0.85, 0.85, vCanLocalPos.y));
+        float ao = mix(0.58, 1.08, worldHeightAO * 0.65 + worldWave * 0.35) * localSoftAO;
         diffuseColor.rgb *= ao;
 
         float wrapL = clamp(dot(cN, uSunDir) * 0.5 + 0.5, 0.0, 1.0);
         float backL = pow(clamp(dot(cV, -uSunDir), 0.0, 1.0), 2.0) * smoothstep(0.08, 0.94, wrapL);
         float rimL  = pow(1.0 - abs(dot(cN, cV)), 1.8) * smoothstep(0.18, 0.92, wrapL);
         float rightSunCrown = smoothstep(0.5, 6.5, vCanWorldPos.x) * smoothstep(3.5, 11.0, vCanWorldPos.y);
-        totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.88, 0.32) * (backL * 1.65 + rimL * 0.78 + rightSunCrown * 0.95) * ao;
+        totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.88, 0.32) * (backL * 1.45 + rimL * 0.68 + rightSunCrown * 0.88) * ao;
         totalEmissiveRadiance += diffuseColor.rgb * vec3(0.28, 0.26, 0.14) * 0.26;
       `)
       .replace('#include <fog_fragment>', /* glsl */ `
@@ -754,11 +767,11 @@ export function createForestCanopy(sunDir) {
     dummy.updateMatrix();
     canopyInst.setMatrixAt(i, dummy.matrix);
 
-    const warmMix = slot.sunLit * (0.45 + 0.55 * rng());
+    const warmMix = slot.sunLit * (0.72 + 0.28 * rng());
     tint.setRGB(
-      0.86 + warmMix * 0.36,
-      0.88 + warmMix * 0.24,
-      0.62 + (1.0 - warmMix) * 0.14
+      0.92 + warmMix * 0.20,
+      0.92 + warmMix * 0.14,
+      0.66 + (1.0 - warmMix) * 0.08
     );
     canopyInst.setColorAt(i, tint);
   }

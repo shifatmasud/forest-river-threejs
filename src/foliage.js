@@ -95,12 +95,26 @@ function createHighFreqFernFrondTexture() {
     }
   }
 
-  const tex = new THREE.CanvasTexture(c);
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3];
+    if (a === 0) { d[i] = 36; d[i + 1] = 54; d[i + 2] = 18; }
+    else if (a < 180) {
+      const k = a / 180;
+      d[i] = Math.round(36 + (d[i] - 36) * k);
+      d[i + 1] = Math.round(54 + (d[i + 1] - 54) * k);
+      d[i + 2] = Math.round(18 + (d[i + 2] - 18) * k);
+    }
+  }
+  const tex = new THREE.DataTexture(d, w, h, THREE.RGBAFormat);
+  tex.flipY = true;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
+  tex.premultiplyAlpha = false;
   tex.needsUpdate = true;
   return tex;
 }
@@ -145,16 +159,32 @@ function createBroadleafTexture() {
     ctx.stroke();
   }
 
-  const tex = new THREE.CanvasTexture(c);
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3];
+    if (a === 0) { d[i] = 34; d[i + 1] = 48; d[i + 2] = 18; }
+    else if (a < 180) {
+      const k = a / 180;
+      d[i] = Math.round(34 + (d[i] - 34) * k);
+      d[i + 1] = Math.round(48 + (d[i + 1] - 48) * k);
+      d[i + 2] = Math.round(18 + (d[i + 2] - 18) * k);
+    }
+  }
+  const tex = new THREE.DataTexture(d, w, h, THREE.RGBAFormat);
+  tex.flipY = true;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.premultiplyAlpha = false;
   tex.needsUpdate = true;
   return tex;
 }
 
 function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, canopyBlend = 0.34, specBoost = 0.46) {
-  mat.customProgramCacheKey = () => `forest-3d-bot-sss-v4-${canopyBlend.toFixed(2)}-${specBoost.toFixed(2)}`;
+  mat.customProgramCacheKey = () => `forest-3d-bot-sss-v5-${canopyBlend.toFixed(2)}-${specBoost.toFixed(2)}`;
   const hazeColor = new THREE.Color('#b6926c');
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = { value: sunDirVec.clone() };
@@ -198,18 +228,16 @@ function attachBotanicalSSS(mat, sunDirVec, sssHex, strength, windUniforms, cano
           vec2 bDy = dFdy( vMapUv * 512.0 );
           float bMip = max( 0.0, 0.5 * log2( max( dot( bDx, bDx ), dot( bDy, bDy ) ) ) );
           sampledDiffuseColor.a = clamp( sampledDiffuseColor.a * ( 1.0 + bMip * 0.12 ), 0.0, 1.0 );
-          // Near-camera IGN dithered dissolve so close foliage never clips flat across the lens
+          // Unified IGN stochastic soft-edge feathering + grazing fade + near-camera dissolve
+          float bIgn = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
           float bCamDist = length( cameraPosition - vBotWorldPos );
           float bNear = smoothstep( 0.55, 1.45, bCamDist );
-          if ( bNear < 0.999 ) {
-            float bIgn = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
-            if ( bNear < bIgn ) discard;
-          }
-          // Smooth grazing-angle alpha fade eliminates flat edge-on fern/broadleaf card slices when moving camera
           vec3 botGeoN = normalize( cross( dFdx( vBotWorldPos ), dFdy( vBotWorldPos ) ) );
           vec3 botViewD = normalize( cameraPosition - vBotWorldPos );
-          float botGrazing = smoothstep( 0.18, 0.44, abs( dot( botGeoN, botViewD ) ) );
-          sampledDiffuseColor.a *= botGrazing;
+          float botGrazing = smoothstep( 0.16, 0.44, abs( dot( botGeoN, botViewD ) ) );
+          float botCov = smoothstep( 0.12, 0.72, sampledDiffuseColor.a ) * botGrazing * bNear;
+          if ( botCov < bIgn * 0.80 + 0.10 ) discard;
+          sampledDiffuseColor.a = 1.0;
           diffuseColor *= sampledDiffuseColor;
         #endif
       `)
@@ -518,7 +546,7 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   const fernGeo = build3DFernGeo();
   const fernMat = new THREE.MeshStandardMaterial({
     map: fernTex,
-    alphaTest: 0.36,
+    alphaTest: 0.12,
     roughness: 0.60,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -561,7 +589,7 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   fernInst.customDepthMaterial = new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking,
     map: fernTex,
-    alphaTest: 0.36,
+    alphaTest: 0.12,
   });
   fernSpots.forEach((f, i) => {
     dummy.position.set(f.x, f.y, f.z);
@@ -586,7 +614,7 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   const rosGeo = build3DBroadleafRosetteGeo();
   const rosMat = new THREE.MeshStandardMaterial({
     map: rosTex,
-    alphaTest: 0.36,
+    alphaTest: 0.12,
     roughness: 0.54,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -622,7 +650,7 @@ export function createRiverUnderstory(sunDir, windUniforms) {
   rosInst.customDepthMaterial = new THREE.MeshDepthMaterial({
     depthPacking: THREE.RGBADepthPacking,
     map: rosTex,
-    alphaTest: 0.36,
+    alphaTest: 0.12,
   });
   rosSpots.forEach((r, i) => {
     dummy.position.set(r.x, r.y, r.z);
